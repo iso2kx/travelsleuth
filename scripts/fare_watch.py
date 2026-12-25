@@ -7,7 +7,8 @@ github.com/mtnrabi/travel-agent-skills, by FlightPowers):
   2. Never record a degraded check as a data point. Only status "ok" rows go
      into the history. "fault" (Google error), "partial" (Google's thin
      fallback page) and "empty" (no rows, not verified) are reported, not saved.
-  3. Alert on the recorded history only, so one bad check cannot fake a drop.
+  3. Alert on the recorded history only, so one bad check cannot fake a drop. A "new low" compares
+     only checks in the same currency, for the same party and with the same filters.
 
 History: one JSON line per ok check in
   ~/.local/share/free-travel-pricing/fare_watch/<DEP>-<ARR>-<DATE>[-<RET>].jsonl  (or --file)
@@ -25,7 +26,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import fix_path, normalize_currency, SearchBackendError  # noqa: E402
+from _common import (fix_path, normalize_currency, SearchBackendError, InputError, airports,  # noqa: E402
+                     check_dates, run_cli)
 
 fix_path()
 
@@ -35,12 +37,15 @@ STATE_DIR = os.environ.get("FTP_STATE_DIR") or os.path.join(
     os.path.expanduser("~"), ".local", "share", "free-travel-pricing", "fare_watch")
 
 
-def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None):
+def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None, adults=1, children=0,
+          cabin="economy"):
     """Return {"status": ok|partial|empty|fault, "price", "flights", "rows", "error"}."""
     currency = _cur(currency)
     try:
         rows = fares(dep, arr, date, ret=ret, currency=currency, stops=stops,
-                     max_hours=max_hours, cache_ttl=0)
+                     max_hours=max_hours, cache_ttl=0, adults=adults, children=children, cabin=cabin)
+    except InputError:
+        raise  # a typo is not a fault to retry on every tick
     except SearchBackendError as e:
         return {"status": "fault", "error": str(e)[:200]}
     except Exception as e:
@@ -55,14 +60,17 @@ def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None
 
 
 def history(path):
+    """Rows of the JSONL file; damaged lines and rows without a numeric price are skipped."""
     out = []
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 try:
-                    out.append(json.loads(line))
+                    row = json.loads(line)
                 except ValueError:
-                    pass
+                    continue
+                if isinstance(row, dict) and type(row.get("price")) in (int, float):
+                    out.append(row)
     except OSError:
         pass
     return out
@@ -76,34 +84,50 @@ def _main(argv):
     ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
     ap.add_argument("--nonstop", action="store_true"); ap.add_argument("--max-hours", type=int)
     ap.add_argument("--below", type=float, help="alert when the fare is at or below this")
+    ap.add_argument("--adults", type=int, default=None, help="default: your settings")
+    ap.add_argument("--children", type=int, default=None, help="default: your settings")
+    ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"], help="default: your settings")
     ap.add_argument("--file", help="history file (default under ~/.local/share/free-travel-pricing/fare_watch/)")
-    a = ap.parse_args(argv)
+    a = __import__("settings").fill_party(ap.parse_args(argv))
     cur = normalize_currency(a.currency)
+    check_dates(a.date, a.ret)
+    airports(a.dep), airports(a.arr)
+    # What this check searched for, beyond the route. Rows written before 2026-12-25 have no "search"
+    # field: they were always 1 adult in economy.
+    search = "/".join([f"{a.adults}ad"] + ([f"{a.children}ch"] if a.children else []) + [a.cabin]
+                      + (["nonstop"] if a.nonstop else []) + ([f"max{a.max_hours}h"] if a.max_hours else []))
     name = "-".join(x for x in (a.dep.upper(), a.arr.upper(), a.date, a.ret) if x) + ".jsonl"
     path = a.file or os.path.join(STATE_DIR, name)
     r = check(a.dep, a.arr, a.date, a.ret, currency=cur,
-              stops="nonstop" if a.nonstop else None, max_hours=a.max_hours)
+              stops="nonstop" if a.nonstop else None, max_hours=a.max_hours,
+              adults=a.adults, children=a.children, cabin=a.cabin)
     label = f"{a.dep.upper()}->{a.arr.upper()} {a.date}" + (f" / {a.ret}" if a.ret else "")
     if r["status"] != "ok":
         detail = r.get("error") or f"cheapest {cur} {r.get('price', 0):.0f} from Google's thin page"
         print(f"FARE WATCH {label}: {r['status'].upper()} - not recorded ({detail})")
         return 2
-    past = history(path)
+    past = [h for h in history(path) if h.get("currency", cur) == cur
+            and h.get("search", "1ad/economy") == search]
     prev_low = min((h["price"] for h in past), default=None)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "price": r["price"],
-                            "currency": cur, "flights": r["flights"], "rows": r["rows"]}) + "\n")
+    unwritten = ""
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "price": r["price"], "currency": cur,
+                                "search": search, "flights": r["flights"], "rows": r["rows"]}) + "\n")
+    except OSError as e:  # a full disk must not hide an alert
+        unwritten = f" (HISTORY NOT WRITTEN: {type(e).__name__}: {e})"
     alert = []
     if a.below is not None and r["price"] <= a.below:
         alert.append(f"at/below target {a.below:.0f}")
     if prev_low is not None and r["price"] < prev_low:
         alert.append(f"new low (was {prev_low:.0f})")
     trend = "" if prev_low is None else f", low so far {min(prev_low, r['price']):.0f} over {len(past) + 1} checks"
-    print(f"FARE WATCH {label}: {cur} {r['price']:.0f} {'/'.join(r['flights'])}{trend}"
-          + (f" - ALERT: {'; '.join(alert)}" if alert else "") + (f" | {r['link']}" if r.get("link") else ""))
-    return 3 if alert else 0
+    who = "" if search == "1ad/economy" else f" [{search}]"
+    print(f"FARE WATCH {label}: {cur} {r['price']:.0f}{who} {'/'.join(r['flights'])}{trend}"
+          + (f" - ALERT: {'; '.join(alert)}" if alert else "") + (f" | {r['link']}" if r.get("link") else "") + unwritten)
+    return 3 if alert else 2 if unwritten else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))
