@@ -13,7 +13,6 @@ import traceback
 os.environ.setdefault("FTP_NO_SETUP", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hotel_verify as hv  # noqa: E402
-import _common  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -333,7 +332,7 @@ def test_verify_offline():
                   _attach=lambda *a, **k: ({"id": "t"}, _Sock(), lambda *a: {}),
                   _close_tab=lambda *a: None), \
          _patched(hv.urllib.request, urlopen=lambda *a, **k: _Resp()), \
-         _patched(_common, cache_get=lambda key, ttl=0: keys.append(key), cache_set=lambda *a: None):
+         _patched(hv, cache_get=lambda key, ttl=0: keys.append(key), cache_set=lambda *a: None):
         res = hv.verify(CITY, "2027-04-14", "2027-04-17", "EUR", adults=2, merchants=("all",),
                         arrive="20:00", cache_ttl=60)
     assert keys and keys[0][1] == hv._RESULT_SCHEMA, keys

@@ -30,8 +30,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import utf8_stdio  # noqa: E402
+
+utf8_stdio()
 COMMON_PORTS = (9222, 9223, 9229)
 AB_SESSION = "ftp"
 OFFSCREEN = "--window-position=-32000,-32000"
@@ -65,7 +70,15 @@ def _base(addr):
 
 
 def port_of(base):
-    return int(base.rsplit(":", 1)[1].split("/")[0])
+    """The port of a browser on THIS computer. The scripts connect to 127.0.0.1:<port>, so an address on
+    another computer is refused: its port number alone would drive whatever listens on that port here."""
+    u = urllib.parse.urlsplit(base)
+    if u.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise NoBrowser(f"the browser address {base} is on another computer. The scripts only drive a browser on "
+                        "this one: forward the port here (ssh -L 9222:127.0.0.1:9222 host) and set FTP_CDP_URL=9222")
+    if not u.port:
+        raise NoBrowser(f"the browser address {base} has no port (example: FTP_CDP_URL=9222)")
+    return u.port
 
 
 def headless_note(ver):
@@ -85,8 +98,12 @@ def _agent_browser():
     if not exe:
         return None
     def ab(*args, timeout=60):
-        return subprocess.run([exe, "--session", AB_SESSION, *args], capture_output=True, text=True,
-                              timeout=timeout, encoding="utf-8", errors="replace")
+        cmd = [exe, "--session", AB_SESSION, *args]
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8",
+                                  errors="replace")
+        except (subprocess.TimeoutExpired, OSError):  # hangs or cannot start: find() tries the next browser
+            return subprocess.CompletedProcess(cmd, 1, "", "")
     r = ab("get", "cdp-url", timeout=15)
     url = (r.stdout or "").strip().splitlines()[-1:] if r.returncode == 0 else []
     if not (url and url[0].startswith("ws")):

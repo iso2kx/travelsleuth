@@ -29,7 +29,14 @@ OUTPUT
 """
 import json, urllib.request, socket, base64, os, struct, time, urllib.parse, re, sys, argparse, uuid
 
-DORM = re.compile(r"bed in|dormitory|\bdorm\b|\bbunk\b|mixed dorm|capsule|\bpod\b|\d+-bed", re.I)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
+                     normalize_currency, parse_amount, run_cli)
+
+# "8-Bed Female Room" is a dorm; "2-Bedroom Apartment" and "3-Bed Apartment" are not
+DORM = re.compile(r"bed in|dormitory|\bdorm\b|\bbunk\b|mixed dorm|capsule|\bpod\b|"
+                  r"\d+-bed\b(?!\s+(?:apartment|flat|house|home|villa|condo|suite|studio|chalet|bungalow|townhouse|"
+                  r"cottage|cabin|loft|penthouse|duplex))", re.I)
 PRIV = re.compile(r"private|double|twin|single|studio|apartment|suite|triple|family|deluxe|"
                   r"standard|\broom\b|\bking\b|\bqueen\b|superior|villa|cabin|loft|"
                   r"entire (?:place|home|unit)", re.I)
@@ -44,7 +51,15 @@ def _ws(page, port):
     s.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
                f"Connection: Upgrade\r\nSec-WebSocket-Key: {k}\r\n"
                f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
-    assert b"101" in s.recv(4096), "WebSocket upgrade failed"
+    head = b""
+    while not head.endswith(b"\r\n\r\n"):  # byte by byte: never swallow the start of the first frame
+        c = s.recv(1)
+        if not c:
+            break
+        head += c
+    if b" 101 " not in head.split(b"\r\n", 1)[0]:
+        s.close()
+        raise ConnectionError(f"the browser refused the connection: {head[:80]!r}")
     return s
 
 
@@ -97,13 +112,29 @@ def _mk(s):
         elif n < 65536: h.append(0x80 | 126); h += struct.pack(">H", n)
         else: h.append(0x80 | 127); h += struct.pack(">Q", n)
         h += m; s.sendall(bytes(h) + bytes(b ^ m[i % 4] for i, b in enumerate(d)))
+    def exactly(n):
+        """recv() can return less than asked, and b"" for ever once the tab is gone."""
+        buf = bytearray()
+        while len(buf) < n:
+            part = s.recv(n - len(buf))
+            if not part:
+                raise ConnectionError("the browser tab closed the connection")
+            buf += part
+        return bytes(buf)
     def recv():
-        b = s.recv(2); ln = b[1] & 0x7F
-        if ln == 126: ln = struct.unpack(">H", s.recv(2))[0]
-        elif ln == 127: ln = struct.unpack(">Q", s.recv(8))[0]
-        buf = b""
-        while len(buf) < ln: buf += s.recv(ln - len(buf))
-        return json.loads(buf.decode())
+        msg = b""
+        while True:
+            b0, b1 = exactly(2); ln = b1 & 0x7F
+            if ln == 126: ln = struct.unpack(">H", exactly(2))[0]
+            elif ln == 127: ln = struct.unpack(">Q", exactly(8))[0]
+            data = exactly(ln)
+            if b0 & 0x0F == 8:
+                raise ConnectionError("the browser tab closed the connection")
+            if b0 & 0x0F in (9, 10):  # ping / pong
+                continue
+            msg += data
+            if b0 & 0x80:  # last fragment
+                return json.loads(msg.decode())
     def cdp(m, p=None):
         st["id"] += 1
         send(json.dumps({"id": st["id"], "method": m, "params": p or {}}))
@@ -815,32 +846,12 @@ def _tripcom_list_filters(private_only=False, min_score=None, free_cxl=False, ma
     return ",".join(f)
 
 
-def _money(t):
-    """First amount in a price string -> float, or None. "$1,234.79" -> 1234.79.
-
-    Trip.com is always asked for an English locale (_locale() returns en-<country> or en-US, never a
-    decimal-comma one), so "," is normally a thousands separator. A decimal comma is still read
-    correctly when it is unambiguous: "248,39 €" -> 248.39 and "1.234,56" -> 1234.56; "1,234" stays
-    1234. A lone "," or "." is not a number (the old pattern matched a bare comma, then float("") raised).
-    """
-    m = re.search(r"\d[\d.,]*", t or "")
-    if not m:
-        return None
-    n = m.group(0).rstrip(".,")
-    if "," in n and "." in n:
-        dec = "," if n.rfind(",") > n.rfind(".") else "."
-        n = n.replace("." if dec == "," else ",", "").replace(",", ".")
-    elif "," in n:
-        n = n.replace(",", ".") if re.fullmatch(r"\d+,\d{1,2}", n) else n.replace(",", "")
-    elif n.count(".") > 1:
-        n = n.replace(".", "")                     # "1.234.567": thousands dots
-    try:
-        return float(n)
-    except ValueError:
-        return None
+def _money(t, currency=None):
+    """First amount in a price string -> float, or None ("$1,234.79" -> 1234.79, "," -> None)."""
+    return parse_amount(t, currency)
 
 
-def _trip_fees(room):
+def _trip_fees(room, currency=None):
     """Trip.com room -> (all-in whole-stay total, amount due at the hotel, fee names).
 
     priceInfoLayer.total   = everything (room + taxes + fees due at the hotel)
@@ -850,10 +861,10 @@ def _trip_fees(room):
     lay = room.get("priceInfoLayer") or {}
     pay = lay.get("payInfo") or {}
     at = lay.get("payAtHotel") or {}
-    due = _money((at.get("total") or {}).get("content"))
+    due = _money((at.get("total") or {}).get("content"), currency)
     items = [i.get("title") for i in at.get("items") or [] if i.get("title")]
-    total = _money((lay.get("total") or {}).get("content"))
-    prepay = _money((pay.get("total") or {}).get("content"))
+    total = _money((lay.get("total") or {}).get("content"), currency)
+    prepay = _money((pay.get("total") or {}).get("content"), currency)
     if total is None and prepay is not None:
         total = prepay + (due or 0)
     return total, (round(due, 2) if due else None), items
@@ -968,14 +979,14 @@ def _tripcom_rows(hotels, nights, currency):
         # whole-stay total, ALL-IN: the layer's "Total" includes the fees due at the hotel (resort fee,
         # some city taxes). payInfo.total is only the "Prepay Online" part: in Las Vegas (18 Dec 2026)
         # it was USD 95.33 for a USD 248.39 stay, with a USD 153.06 resort fee due at the hotel.
-        total, due, fee_items = _trip_fees(room)
+        total, due, fee_items = _trip_fees(room, currency)
         # "itemised": the total comes from Trip.com's price breakdown (priceInfoLayer). The fallbacks
         # below (the "Total price" text, nightly x nights) say nothing about fees: "unknown".
         fees_basis = "itemised" if total is not None else "unknown"
         if total is None:
             m = re.search(r"Total price:\s*\D*(\d[\d,.]*)", pi.get("priceExplanation") or "")
             if m:
-                total = _money(m.group(1))
+                total = _money(m.group(1), currency)
         if total is None:
             total = float(pi["price"]) * max(1, nights)
         ci = hi.get("commentInfo") or {}
@@ -1184,10 +1195,7 @@ def _agoda_city_id(city, port, cdp=None, fresh=False):
 def _agoda_url(city, checkin, checkout, currency, adults, rooms, children, nflt, city_id=None):
     # Agoda ignores Booking's nflt tokens; private-only is applied post-hoc by the
     # shared _room_type() classifier so the filter still holds across merchants.
-    y1, m1, d1 = map(int, checkin.split("-"))
-    y2, m2, d2 = map(int, checkout.split("-"))
-    from datetime import date as _d
-    los = max(1, (_d(y2, m2, d2) - _d(y1, m1, d1)).days)
+    los = check_dates(checkin, checkout, hotel=True)
     base = (f"https://www.agoda.com/search?checkIn={checkin}&los={los}"
             f"&adults={adults}&rooms={rooms}&children={children}"
             f"&currency={currency}&sort=Recommended")
@@ -1216,14 +1224,18 @@ MERCHANTS = {
 ALL_MERCHANTS = ("booking", "agoda", "tripcom")
 
 
-def _num(t):
-    m = re.search(r"([\d,]+)", t or "")
-    return int(m.group(1).replace(",", "")) if m else None
+_UNIT_KM = {"km": 1.0, "m": 0.001, "mi": 1.609, "mile": 1.609, "miles": 1.609, "ft": 0.000305, "feet": 0.000305}
 
 
 def _km(t):
-    m = re.search(r"([\d.]+)\s*km", t or "")
-    return float(m.group(1)) if m else None
+    """'2.5 km from centre', '800 m', '0.5 miles from downtown' (Booking uses miles for US visitors) -> km."""
+    m = re.search(r"(\d[\d.,]*)\s*(km|miles?|mi|feet|ft|m)\b", t or "", re.I)
+    if not m:
+        return None
+    n, unit = m.group(1).rstrip(".,"), m.group(2).lower()
+    # metres and feet are whole numbers ("1,200 m"); in km and miles a comma is a decimal one ("1,2 km")
+    n = re.sub(r"[.,]", "", n) if unit in ("m", "ft", "feet") else n.replace(",", ".")
+    return round(float(n) * _UNIT_KM[unit], 2) if n.count(".") < 2 else None
 
 
 def _score(t):
@@ -1232,17 +1244,15 @@ def _score(t):
     t = t or ""
     # take the number before the "| N reviews" tail, if any
     head = t.split("|")[0] if "|" in t else t
-    m = re.search(r"\b(10(?:\.0)?|\d(?:\.\d)?)\b", head)
-    if not m:
-        return None
-    v = float(m.group(1))
-    return v if 0.0 <= v <= 10.0 else None
+    head = re.sub(r"\d[\d.,]*\s+reviews?", "", head)     # "1,072 reviews" alone is a count, not a 1.0
+    m = re.search(r"(?<![\d.,])(10(?:[.,]0)?|\d(?:[.,]\d)?)(?![.,]?\d)", head)  # "8,4" on non-English pages
+    return float(m.group(1).replace(",", ".")) if m else None
 
 
 def _review_count(t):
     # "Scored 8.4 | 8.4 | Very Good | 172 reviews" -> 172
-    m = re.search(r"([\d,]+)\s+review", t or "")
-    return int(m.group(1).replace(",", "")) if m else None
+    m = re.search(r"(\d[\d.,]*)\s+review", t or "")
+    return int(re.sub(r"\D", "", m.group(1))) if m else None
 
 
 def _neighborhood(addr):
@@ -1287,17 +1297,16 @@ def _http_json(url, timeout=12):
 
 
 def _geocode(query, cache_ttl=2592000):
-    """Geocode a place name -> (lat, lon) via OpenStreetMap Nominatim. Cached 30d."""
-    try:
-        from _common import cache_get, cache_set
-    except ImportError:
-        import os as _os
-        sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        from _common import cache_get, cache_set
+    """A raw "lat,lon", or a place name via OpenStreetMap Nominatim -> (lat, lon), else None. Hits are
+    cached 30 days; misses are not, so one network error does not hide a place for a month."""
+    m = re.fullmatch(r"\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*", query)
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        return (lat, lon) if abs(lat) <= 90 and abs(lon) <= 180 else None
     key = ("geocode", query)
     hit = cache_get(key, ttl=cache_ttl)
-    if hit is not None:
-        return tuple(hit) if hit else None
+    if hit:
+        return tuple(hit)
     url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
         {"q": query, "format": "json", "limit": 1})
     try:
@@ -1307,9 +1316,8 @@ def _geocode(query, cache_ttl=2592000):
             coord = (float(data[0]["lat"]), float(data[0]["lon"]))
             cache_set(key, list(coord))
             return coord
-    except Exception:
-        pass
-    cache_set(key, [])
+    except Exception as e:
+        _dbg(f"geocode {query!r}: {type(e).__name__}: {e}")
     return None
 
 
@@ -1358,16 +1366,10 @@ def _hotel_coords(url, cdp, cache_ttl=2592000):
     (lat, lon). Cached 30d by URL (a hotel never moves)."""
     if not url:
         return None
-    try:
-        from _common import cache_get, cache_set
-    except ImportError:
-        import os as _os
-        sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        from _common import cache_get, cache_set
     key = ("hotel_coords", url)
     hit = cache_get(key, ttl=cache_ttl)
-    if hit is not None:
-        return tuple(hit) if hit else None
+    if hit:
+        return tuple(hit)
     try:
         before = _ev(cdp, "location.href")
         cdp("Page.navigate", {"url": url})
@@ -1382,9 +1384,8 @@ def _hotel_coords(url, cdp, cache_ttl=2592000):
             lat, lon = [float(x) for x in val.split(",")[:2]]
             cache_set(key, [lat, lon])
             return (lat, lon)
-    except Exception:
-        pass
-    cache_set(key, [])
+    except Exception as e:
+        _dbg(f"coordinates of {url}: {type(e).__name__}: {e}")
     return None
 
 
@@ -1398,12 +1399,6 @@ return JSON.stringify({window:i>=0?L[i+1]:null,
 
 def _checkin_info(url, cdp, cache_ttl=604800):
     """{'window': 'From 15:00 to 00:00', 'desk24': bool} for a Booking property page, cached 7d."""
-    try:
-        from _common import cache_get, cache_set
-    except ImportError:
-        import os as _os
-        sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        from _common import cache_get, cache_set
     key = ("checkin_window", url)
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
@@ -1443,8 +1438,12 @@ def _lockout(window, arrive):
     if not ts:
         return "?"
     if len(ts) == 1:
-        return "OK"                # "From 15:00": no stated end
+        if not re.search(r"\b(until|till|before|by|to)\b", window, re.I):
+            return "OK"            # "From 15:00": no stated end
+        ts.insert(0, 0)            # "Until 22:00": only an end
     start, end = ts[0], ts[1]
+    if (end - start) % 1440 in (0, 1439):
+        return "OK"                # "00:00 to 24:00", "00:00 to 23:59": all day
     if end <= start:
         end += 1440                # "15:00 to 00:00" / window runs past midnight
     hh, mm = map(int, arrive.split(":"))
@@ -1500,8 +1499,9 @@ def _build_nflt(private_only=False, min_score=None, stars=None, amenities=None, 
     if amenities:
         for a in amenities:
             tok = _AMENITY_NFLT.get(a.strip().lower())
-            if tok:
-                toks.append(tok)
+            if not tok:
+                raise InputError(f"unknown amenity {a!r}: use {', '.join(_AMENITY_NFLT)}")
+            toks.append(tok)
     if extra:
         toks += [t for t in extra.split(";") if t]
     if not toks:
@@ -1509,10 +1509,12 @@ def _build_nflt(private_only=False, min_score=None, stars=None, amenities=None, 
     return "&nflt=" + urllib.parse.quote(";".join(toks), safe="=")
 
 
+# Words that one site adds and another leaves out. NOT here, because they tell two hotels of one city
+# apart: hostel, airport, express, select, premium ("Holiday Inn" / "Holiday Inn Express").
 _NOISE_WORDS = {
-    "hotel", "hostel", "apartment", "apartments", "apart", "inn", "resort",
+    "hotel", "apartment", "apartments", "apart", "inn", "resort",
     "guesthouse", "guest", "house", "the", "by", "at", "of", "and",
-    "international", "airport", "branch", "select", "premium", "express",
+    "international", "branch",
     "boutique", "suites", "suite", "residence", "residences", "lodge", "motel",
 }
 
@@ -1522,15 +1524,15 @@ def _norm_name(n, city=None):
     same hotel matches across merchants that name it differently, e.g.
     'Lisbon Airport Star Inn' vs 'Star Inn Lisbon Airport'.
     """
-    n = (n or "").lower()
-    n = re.sub(r"[''`’]", "", n)
+    n = fold(n)                                    # "Hôtel Méridien" = "Hotel Meridien"
+    n = re.sub(r"['‘`’]", "", n)
     # normalise digit-word joins: "7days" -> "7 days"
     n = re.sub(r"(\d)([a-z])", r"\1 \2", n)
-    n = re.sub(r"[^a-z0-9]+", " ", n)
+    n = re.sub(r"[\W_]+", " ", n)                  # \W, not a-z: names in other scripts keep their key
     toks = [t for t in n.split() if t and t not in _NOISE_WORDS]
     if city:
         # drop the city name itself — one merchant prefixes it, the other doesn't
-        ctoks = {c for c in re.sub(r"[^a-z0-9]+", " ", city.lower()).split()}
+        ctoks = {c for c in re.sub(r"[\W_]+", " ", fold(city)).split()}
         toks = [t for t in toks if t not in ctoks] or toks
     # order-independent: sort and dedupe
     return " ".join(sorted(set(toks)))
@@ -1551,9 +1553,10 @@ def _normalise(raw, merchant, city, nights, currency=None):
     out = []
     for h in raw:
         p = str(h.get("price") or "")
-        # adapter prices are plain decimals ("248.39"): round them; DOM prices keep the old parser
-        tot = round(float(p)) if re.fullmatch(r"\d+(?:\.\d+)?", p) else _num(p)
-        if not tot or tot < 10:
+        # adapter prices are plain decimals ("248.390"); DOM prices are text in the page's own format
+        tot = float(p) if re.fullmatch(r"\d+(?:\.\d+)?", p) else parse_amount(p, currency)
+        tot = round(tot) if tot else 0
+        if tot < 1:
             continue
         score_txt = h.get("score", "")
         rc = _review_count(score_txt)
@@ -1591,7 +1594,7 @@ def _normalise(raw, merchant, city, nights, currency=None):
         tx = str(h.get("taxes") or "").lower()
         if merchant == "booking" and ("+" in tx or "excl" in tx) and "include" not in tx:
             row["taxes_excluded"] = True
-            row["taxes_extra"] = _money(h["taxes"])
+            row["taxes_extra"] = _money(h["taxes"], currency)
         if merchant == "booking" and h.get("unit"):
             row["room_name"] = h["unit"].split(" | ")[0].strip()
         # pass through every merchant-specific extra (leading-underscore keys)
@@ -1722,8 +1725,22 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
     return rows, err, url
 
 
+def _payable(r):
+    """What the stay costs: the total plus the taxes that Booking adds on top of it (when it says how much)."""
+    return r["total"] + ((r.get("taxes_extra") or 0) if r.get("taxes_excluded") else 0)
+
+
+def _far_apart(a, b):
+    """True when both rows have coordinates and they are more than 1 km apart: two hotels, one name."""
+    if None in (a.get("lat"), a.get("lon"), b.get("lat"), b.get("lon")):
+        return False
+    d = _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+    return d is not None and d > 1.0
+
+
 def _group_offers(all_rows):
-    """Rows from every merchant -> one hotel per normalised name, cheapest first.
+    """Rows from every merchant -> one hotel per normalised name, cheapest first. "Cheapest" counts the
+    taxes that Booking lists on top of a price (_payable), so EUR 100 + 24 does not beat EUR 120 all-in.
 
     Each hotel is a copy of its cheapest row (the headline) plus "offers": the cheapest offer per
     merchant, headline first. Every later offer carries room_match and room_match_vs, the merchant
@@ -1734,11 +1751,16 @@ def _group_offers(all_rows):
     """
     groups = {}
     for r in all_rows:
-        groups.setdefault(r["match_key"] or r["name"].lower(), []).append(r)
+        same_name = groups.setdefault(r["match_key"] or r["name"].lower(), [])
+        g = next((g for g in same_name if not any(_far_apart(r, x) for x in g)), None)
+        if g is None:
+            same_name.append([r])
+        else:
+            g.append(r)
 
     hotels = []
-    for g in groups.values():
-        g.sort(key=lambda x: x["total"])
+    for g in (g for same_name in groups.values() for g in same_name):
+        g.sort(key=_payable)
         primary = dict(g[0])
         seen_m, g_offers = set(), []
         for o in g:  # cheapest offer per merchant: a merchant listing the property twice is one site
@@ -1765,34 +1787,32 @@ def _group_offers(all_rows):
         primary["offers"] = offers
         primary["merchants_seen"] = sorted({o["merchant"] for o in g})
         primary["cross_verified"] = len(primary["merchants_seen"]) > 1
-        if len(g) > 1:
-            primary["price_spread"] = g[-1]["total"] - g[0]["total"]
-            primary["beats_next_by"] = g[1]["total"] - g[0]["total"]
+        if len(g_offers) > 1:  # between sites: a second room on the same site is not "the next price"
+            primary["price_spread"] = round(_payable(g_offers[-1]) - _payable(g_offers[0]))
+            primary["beats_next_by"] = round(_payable(g_offers[1]) - _payable(g_offers[0]))
         else:
             primary["price_spread"] = 0
             primary["beats_next_by"] = None
         hotels.append(primary)
-    hotels.sort(key=lambda x: x["total"])
+    hotels.sort(key=_payable)
     return hotels
 
 
 # Bump when the result shape or meaning changes, so verify() never serves a cached result from an
-# older version (3: Trip.com all-in totals, fees_basis, room_match/room_match_vs on offers).
-_RESULT_SCHEMA = 3
+# older version (3: Trip.com all-in totals, fees_basis, room_match/room_match_vs on offers;
+# 4: stricter name matching, taxes on top counted in the ranking, star filter on every site).
+_RESULT_SCHEMA = 4
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,
            adults=1, rooms=1, children=0, min_score=None, stars=None, amenities=None,
            nflt_extra=None, cache_ttl=3600, keep_tab=False, landmark=None, landmark_top=10,
-           merchants=("booking",), max_km=None, arrive=None, arrive_top=10):
-    try:
-        from _common import cache_get, cache_set, normalize_currency
-    except ImportError:
-        import os as _os
-        sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        from _common import cache_get, cache_set, normalize_currency
+           merchants=("booking",), max_km=None, arrive=None, arrive_top=10, free_cancel=False):
     import settings as _S
     currency = normalize_currency(_S.cur(currency))
+    nights = check_dates(checkin, checkout, hotel=True)
+    check_party(adults, children, rooms)
+    nflt = _build_nflt(private_only, min_score, stars, amenities, nflt_extra)
     port = _port(port)
 
     merchants = tuple(merchants)
@@ -1804,7 +1824,7 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
 
     key = ("hotel_verify", _RESULT_SCHEMA, city, checkin, checkout, currency, private_only, adults,
            rooms, children, min_score, tuple(stars or ()), tuple(amenities or ()), nflt_extra,
-           landmark, landmark_top, merchants, max_km, arrive, arrive_top)
+           landmark, landmark_top, merchants, max_km, arrive, arrive_top, free_cancel)
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
         return hit
@@ -1812,18 +1832,12 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     # health check
     try:
         v = urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=4).read()
-        assert b"Browser" in v
+        if b"Browser" not in v:
+            raise ConnectionError("something else listens there")
     except Exception as e:
         raise RuntimeError(f"No browser answers on port {port} ({e}). Leave out --port to let "
                            f"browser.py find or start one, or start a browser with "
                            f"--remote-debugging-port={port}.")
-
-    nflt = _build_nflt(private_only, min_score, stars, amenities, nflt_extra)
-
-    y1, m1, d1 = map(int, checkin.split("-"))
-    y2, m2, d2 = map(int, checkout.split("-"))
-    from datetime import date
-    nights = max(1, (date(y2, m2, d2) - date(y1, m1, d1)).days)
 
     all_rows, per_merchant, errors = [], {}, {}
     # Merchants run concurrently, one fresh tab (own websocket) each, when there is more than one
@@ -1858,12 +1872,19 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
             # --private row (2026-12-16) was "Lisboa Central Hostel" with room_type "?"
             rows = [r for r in rows if r["room_type"] != "dorm" and not (
                 r["room_type"] == "?" and re.search(r"hostel|backpack|capsule|pod\b",
-                                                     f"{r.get('name', '')} {r.get('_property_type') or ''}", re.I))]
+                                                     f"{r.get('name', '')} {r.get('property_type') or ''}", re.I))]
         # min-score is enforced HERE for every merchant, Booking included: Booking's nflt
         # review_score token is only a hint (16 Dec 2026 it returned 4.0- and 1.2-rated rows
         # under review_score=80). A row without a score fails a min-score filter.
         if min_score:
             rows = [r for r in rows if r["score"] is not None and r["score"] >= float(min_score)]
+        # stars: Booking filters them itself (class=N), Agoda and Trip.com get no star filter in the request.
+        # A row with another class never passes; a row without a class passes only on Booking, which
+        # already filtered it.
+        if stars:
+            rows = [r for r in rows if (r["star_class"] in stars if r["star_class"] else m == "booking")]
+        if free_cancel:
+            rows = [r for r in rows if r["free_cancellation"]]
         # distance cap: each merchant measures from its own "centre" (Booking: its city
         # centre; Agoda: median of results; Trip.com: its keyword centre) -> approximate.
         # Rows with NO distance are kept, never silently dropped.
@@ -1881,7 +1902,7 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     # --- landmark distance: geocode once, then walk-route the top-N cheapest ---
     landmark_coord = None
     if landmark:
-        q = landmark if "," in landmark else f"{landmark}, {city}"
+        q = landmark if "," in landmark else f"{landmark}, {city}"      # "lat,lon" goes through as it is
         landmark_coord = _geocode(q)
         if landmark_coord:
             def _lm(h, get_cdp):
@@ -1926,10 +1947,12 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     counts = [c for c in raw_counts.values()]
     thin = (len(counts) > 1 and max(counts) >= 10 and
             any(c < max(2, max(counts) // 5) for c in counts))
-    if not errors and not thin and min(counts or [0]) > 0:
+    no_place = bool(landmark and not landmark_coord)
+    if not errors and not thin and not no_place and min(counts or [0]) > 0:
         cache_set(key, result)
     else:
-        result["not_cached"] = ("merchant error" if errors else "a merchant returned no/very few rows")
+        result["not_cached"] = ("merchant error" if errors else "the landmark was not found" if no_place
+                                else "a merchant returned no/very few rows")
     return result
 
 
@@ -2001,8 +2024,9 @@ def main(argv):
                     help="minimum guest review score (7, 8, or 9)")
     ap.add_argument("--stars", default=None,
                     help="comma-separated hotel star classes, e.g. 4,5")
+    ap.add_argument("--free-cancel", action="store_true", help="only rooms with free cancellation")
     ap.add_argument("--amenities", default=None,
-                    help="comma-separated: wifi,parking,pool,aircon,breakfast,gym,spa,petfriendly,familyrooms")
+                    help="Booking.com only, comma-separated: wifi,parking,pool,aircon,breakfast,gym,spa,petfriendly,familyrooms")
     ap.add_argument("--nflt", default=None, help="raw Booking nflt tokens (semicolon-separated) passthrough")
     ap.add_argument("--landmark", default=None,
                     help="custom place (e.g. a venue or an office) to compute WALKING distance from each "
@@ -2050,21 +2074,26 @@ def main(argv):
 
     if a.arrive and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", a.arrive):
         ap.error("--arrive must be HH:MM (24h), e.g. 23:14")
-    stars = [int(x) for x in a.stars.split(",")] if a.stars else None
+    try:
+        stars = [int(x) for x in a.stars.split(",")] if a.stars else None
+    except ValueError:
+        ap.error(f"--stars must be a list such as 4,5, got {a.stars!r}")
     amenities = [x for x in a.amenities.split(",")] if a.amenities else None
     res = verify(a.city, a.checkin, a.checkout, a.currency, a.private, a.port,
                  adults=a.adults, rooms=a.rooms, children=a.children,
                  min_score=a.min_score, stars=stars, amenities=amenities,
                  nflt_extra=a.nflt, cache_ttl=0 if a.no_cache else 3600,
                  landmark=a.landmark, landmark_top=a.landmark_top,
-                 merchants=merch, max_km=a.max_km, arrive=a.arrive, arrive_top=a.arrive_top)
+                 merchants=merch, max_km=a.max_km, arrive=a.arrive, arrive_top=a.arrive_top,
+                 free_cancel=a.free_cancel)
     if a.json:
         print(json.dumps(res, ensure_ascii=False)); return 0
     filt = []
     if a.private: filt.append("private-only")
     if a.min_score: filt.append(f"score≥{a.min_score}")
     if stars: filt.append(f"{a.stars}★")
-    if amenities: filt.append("+".join(amenities))
+    if a.free_cancel: filt.append("free cancellation")
+    if amenities: filt.append("+".join(amenities) + (" (Booking only)" if len(merch) > 1 else ""))
     fstr = f"  [filters: {', '.join(filt)}]" if filt else ""
     src = " + ".join(m.capitalize() for m in res.get("merchants", ["booking"]))
     print(f"=== {res['city']}  {res['checkin']} -> {res['checkout']}  "
@@ -2152,4 +2181,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(run_cli(main))

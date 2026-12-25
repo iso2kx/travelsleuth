@@ -13,11 +13,12 @@ Searches are for 1 adult, 1 room, private rooms, guest score 8+ (Trip.com list f
 Photo grids -> ~/.cache/free-travel-pricing/hotelimgs/grid_<hotelId>.jpg (FTP_PHOTO_DIR to change) ;
 view them before recommending. Needs ffmpeg on PATH (or FFMPEG=/path/to/ffmpeg).
 """
-import argparse, json, math, os, re, subprocess, sys, time, urllib.parse, urllib.request
+import argparse, json, math, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hotel_verify as hv  # noqa: E402
+from _common import InputError, check_dates, parse_amount, run_cli  # noqa: E402
 
 PORT = None  # set in main(): --port, else browser.py
 OUT = os.environ.get("FTP_PHOTO_DIR") or os.path.join(os.path.expanduser("~"), ".cache", "free-travel-pricing", "hotelimgs")
@@ -79,12 +80,12 @@ def resolve_poi(keyword):
 
 def area(city, keyword, ci, co, top, max_pages):
     pid, lat, lon, name = resolve_poi(keyword)
-    nights = (time.mktime(time.strptime(co, "%Y-%m-%d")) - time.mktime(time.strptime(ci, "%Y-%m-%d"))) // 86400
+    nights = check_dates(ci, co, hotel=True)  # calendar days: seconds // 86400 lost a night when clocks go forward
     val = urllib.parse.quote(f"{lat}|{lon}|{name}|{pid}|2")
     orig = hv._tripcom_list_filters
     hv._tripcom_list_filters = lambda *a, **k: orig(*a, **k) + f",50~{pid}*50*{val}"   # keep cheapest sort, add POI scope
     try:
-        rows, err, url = hv._tripcom_scrape(city, ci, co, CUR, 1, 1, 0, int(nights), PORT,
+        rows, err, url = hv._tripcom_scrape(city, ci, co, CUR, 1, 1, 0, nights, PORT,
                                             private_only=True, min_score=8, max_pages=max_pages)
     finally:
         hv._tripcom_list_filters = orig
@@ -106,7 +107,7 @@ def parse_page(t):
     b = t.find("Guest Reviews", max(a, 0))                         # an earlier 'Reviews' link exists: search AFTER rooms
     rooms = []
     for blk in re.split(r"\nReserve\n", t[a:b] if a >= 0 and b > a else ""):
-        tot = re.search(r"Total price: [A-Z]{3} ([\d,]+)", blk)
+        tot = re.search(r"Total price: [^\d\n]{1,6}(\d[\d.,]*)", blk)      # "USD 105", "US$105.40"
         if not tot:
             continue
         L = [l.strip() for l in blk.splitlines() if l.strip()]
@@ -125,7 +126,7 @@ def parse_page(t):
             nums = [int(x) for x in re.findall(r"\d+", size.group(1))]
             m2 = "-".join(str(round(n * 0.0929)) for n in nums) + " m2"
         bed = next((l for l in L if re.match(r"(?i)^\d+ (single|double|queen|king|futon|twin)", l)), "")
-        rooms.append({"total": int(tot.group(1).replace(",", "")), "name": name[:80], "window": win, "m2": m2, "bed": bed,
+        rooms.append({"total": round(parse_amount(tot.group(1), CUR) or 0), "name": name[:80], "window": win, "m2": m2, "bed": bed,
                       "floor": (re.search(r"Floor: ([^\n]+)", blk) or [None, ""])[1],
                       "smoking": "smoking" if re.search(r"\nSmoking Permitted", blk) else "",
                       "shared_bath": bool(re.search(r"(?i)shared bath", blk)),
@@ -216,6 +217,8 @@ def inspect(hid, ci, co, photos):
 
 def show(d):
     print(f"\n#### {d['title']}  ({d.get('local_name') or ''})\n  {d['url']}")
+    if not d["rooms"]:
+        print("  NO ROOMS READ: sold out for these dates, or the page did not load. Open the link to check.")
     for r in d["rooms"][:3]:
         print(f"  ROOM {CUR} {r['total']} | {r['name'][:60]} | {r['window']} | {r['m2']} | {r['bed']} | floor {r['floor']} {r['smoking']}"
               f"{' | SHARED BATH' if r['shared_bath'] else ''} | {'free cxl' if r['free_cxl'] else 'NON-REFUNDABLE'}")
@@ -249,7 +252,8 @@ def selftest():
     print("selftest ok")
 
 
-if __name__ == "__main__":
+def main(argv):
+    global CUR, PORT
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("area"); a.add_argument("city"); a.add_argument("keyword"); a.add_argument("checkin"); a.add_argument("checkout")
@@ -260,8 +264,14 @@ if __name__ == "__main__":
     for p in (a, i):
         p.add_argument("--currency", default=None, help="default: your settings.py currency")
         p.add_argument("--port", type=int, default=None, help="browser debugging port (default: browser.py)")
-    x = ap.parse_args()
+    x = ap.parse_args(argv)
     if x.cmd != "selftest":
+        check_dates(x.checkin, x.checkout, hotel=True)
+        for hid in getattr(x, "ids", []):
+            if not hid.isdigit():
+                raise InputError(f"hotel id must be digits (the hotelId= part of a Trip.com link), got {hid!r}")
+        if getattr(x, "photos", False) and not shutil.which(FF):
+            raise InputError(f"--photos needs ffmpeg, and {FF!r} was not found: install it or set FFMPEG")
         import settings as _S
         CUR = _S.cur(x.currency)
         PORT = hv._port(x.port)
@@ -277,3 +287,7 @@ if __name__ == "__main__":
             d = inspect(hid, x.checkin, x.checkout, x.photos); show(d); res.append(d)
         if x.json:
             json.dump(res, open(x.json, "w", encoding="utf-8"), ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(main))
