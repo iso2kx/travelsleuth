@@ -415,6 +415,7 @@ def cache_get(key, ttl=DEFAULT_TTL):
 
 def cache_set(key, val):
     """Store `val` under `key`. Best-effort; failures are silent."""
+    tmp = None
     try:
         os.makedirs(CACHE_DIR, exist_ok=True)
         path = _key_path(key)
@@ -422,8 +423,12 @@ def cache_set(key, val):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"ts": time.time(), "val": val}, f, ensure_ascii=False, default=str)
         os.replace(tmp, path)  # two runs at once never leave a half-written file
-    except OSError:
-        pass
+    except OSError:  # on Windows also when another run has the file open: its value is as new as ours
+        try:
+            if tmp:
+                os.remove(tmp)
+        except OSError:
+            pass
 
 
 def cache_clear():
@@ -431,7 +436,7 @@ def cache_clear():
     n = 0
     try:
         for fn in os.listdir(CACHE_DIR):
-            if fn.endswith(".json"):
+            if fn.endswith((".json", ".tmp")):
                 os.remove(os.path.join(CACHE_DIR, fn))
                 n += 1
     except OSError:
