@@ -37,7 +37,9 @@ def _norm(code):
     c = re.sub(r"^(www\.|english\.|m\.)", "", c)
     # country or language subdomain (sg.edreams.com, de.trip.com): strip only when a domain remains
     c2 = re.sub(r"^[a-z]{2}\.", "", c)
-    return c2 if "." in c2 else c
+    c = c2 if "." in c2 else c
+    # Wego's code for one market of a site: "airasia.com-qz", "vietjetair.com-th"
+    return re.sub(r"(\.[a-z]{2,})-[a-z0-9]{2,3}$", r"\1", c)
 
 
 # Words that are part of many airline names but identify none: "flights.asia" is not AirAsia, "air.com" is
