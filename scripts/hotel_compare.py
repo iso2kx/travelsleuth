@@ -39,10 +39,10 @@ import json
 import os
 import re
 import sys
-import textwrap
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import check_dates, check_party, fold, parse_amount as _num, run_cli  # noqa: E402
 
 UA = {"User-Agent": "free-travel-pricing/1.0"}
 CELL_W, PHOTO_H, TEXT_H, COLS = 420, 280, 92, 4
@@ -50,9 +50,11 @@ GUEST_H = 118  # strip of up to 3 guest photos under the main photo (only with -
 MAX_CHECKED = 6  # --dealbreakers / --guest-photos: more hotels than this need --force
 
 
-def _num(s):
-    m = re.search(r"[\d,]+(?:\.\d+)?", str(s or ""))
-    return float(m.group(0).replace(",", "")) if m else None
+def _short(s, n):
+    """Cut to n characters. (textwrap.shorten cuts at spaces only: a long Chinese or Japanese name,
+    which has none, became just "…".)"""
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
 
 
 def _bigger(url):
@@ -60,33 +62,30 @@ def _bigger(url):
     return re.sub(r"h_\d+,q_\d+,w_\d+", f"h_{PHOTO_H * 2},q_80,w_{CELL_W * 2}", url or "")
 
 
-def trivago_rows(city, arrival, departure, adults, currency, country):
+def trivago_rows(city, arrival, departure, adults, currency, country, children=0, ages=()):
     from _mcp import McpClient
-    r = McpClient("https://mcp.trivago.com/mcp").call("trivago-accommodation-search", {
-        "query": city, "arrival": arrival, "departure": departure, "adults": adults,
-        "currency": currency, "country": country})
-    acc = r.get("accommodations") if isinstance(r, dict) else None
-    if isinstance(acc, str):
-        acc = json.loads(acc)
-    return parse_trivago(acc or [], currency)
+    from hotels import ages_for, trivago_list
+    args = {"query": city, "arrival": arrival, "departure": departure, "adults": adults,
+            "currency": currency, "country": country}
+    if children:
+        args.update(children=children, children_ages=",".join(map(str, ages_for(children, ages))))
+    r = McpClient("https://mcp.trivago.com/mcp").call("trivago-accommodation-search", args)
+    return parse_trivago(trivago_list(r), currency)
 
 
 def parse_trivago(acc, currency):
+    from hotels import trivago_best_deals
     out = []
-    for h in acc:
-        deals = [d for d in (h.get("deals") or []) if _num(d.get("price_per_stay"))]
-        best = min(deals, key=lambda d: _num(d["price_per_stay"]), default=None)
-        if not best:
-            continue
+    for h, best, stay in trivago_best_deals(acc, currency):
         out.append({
             "name": h.get("accommodation_name") or "?",
             "stars": h.get("hotel_rating"),
             "review": _num(h.get("review_rating")) or 0.0,
             "reviews": int(_num(h.get("review_count")) or 0),
             "where": h.get("distance") or "",
-            "stay": _num(best["price_per_stay"]),
-            "night": _num(best.get("price_per_night")),
-            "currency": best.get("currency") or currency,
+            "stay": stay,
+            "night": _num(best.get("price_per_night"), currency),
+            "currency": currency,
             "via": best.get("advertiser"),
             "url": best.get("deal_url"),
             "photo": _bigger(h.get("main_image")),
@@ -101,11 +100,11 @@ _STOP = {"hotel", "hotels", "the", "and", "by", "inn", "suites", "&", "-", "of",
 def same_hotel(a, b, city=""):
     """True when two hotel names share most of their distinctive words ("Smy Lisboa" ~ "SMY Lisboa Hotel").
     Words of the city name do not count (every hotel in Lisbon may say "Lisboa")."""
-    stop = _STOP | set(re.findall(r"\w+", city.lower()))
-    ta = {w for w in re.findall(r"\w+", a.lower()) if w not in stop}
-    tb = {w for w in re.findall(r"\w+", b.lower()) if w not in stop}
+    stop = _STOP | set(re.findall(r"\w+", fold(city)))
+    ta = {w for w in re.findall(r"\w+", fold(a)) if w not in stop}
+    tb = {w for w in re.findall(r"\w+", fold(b)) if w not in stop}
     if not ta or not tb:
-        return a.strip().lower() == b.strip().lower()
+        return fold(a).strip() == fold(b).strip()
     return len(ta & tb) / min(len(ta), len(tb)) >= 0.6
 
 
@@ -194,7 +193,7 @@ def _guest_strip(canvas, d, r, x, y, fetch, font):
     elif any(s.startswith("Trip.com") for s in matched_names(r)):
         # the photos belong to the hotel Trip.com matched, whose name differs from the row: say which
         tname = (r.get("review_check") or {}).get("tripcom_name") or "?"
-        label = textwrap.shorten(f"guest photos of: {tname}", 60, placeholder="…")
+        label = _short(f"guest photos of: {tname}", 60)
         lw = int(d.textlength(label, font=font)) + 8
         d.rectangle([x + 3, y + 3, x + 3 + lw, y + 20], fill=(150, 20, 20))
         d.text((x + 7, y + 4), label, fill=(255, 255, 255), font=font)
@@ -235,7 +234,7 @@ def grid(rows, out, fetch=_fetch_image):
         if guest:
             _guest_strip(canvas, d, r, x, y + PHOTO_H, fetch, tiny)
         ty = y + PHOTO_H + gh + 4
-        name = textwrap.shorten(r["name"], 40, placeholder="…")
+        name = _short(r["name"], 40)
         d.text((x + 8, ty), name, fill=(0, 0, 0), font=big)
         price = f"{r['currency']} {r['stay']:.0f} stay" + (f" ({r['night']:.0f}/night)" if r.get("night") else "")
         d.text((x + 8, ty + 24), price, fill=(0, 90, 0), font=small)
@@ -244,7 +243,7 @@ def grid(rows, out, fetch=_fetch_image):
         if hl.get("ai_rating"):
             rating += f" · Hotelist {hl['ai_rating']}"
         d.text((x + 8, ty + 44), rating, fill=(40, 40, 40), font=small)
-        d.text((x + 8, ty + 64), textwrap.shorten(r["where"], 52, placeholder="…"), fill=(90, 90, 90), font=small)
+        d.text((x + 8, ty + 64), _short(r["where"], 52), fill=(90, 90, 90), font=small)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     canvas.save(out, "JPEG", quality=85)  # plain JPEG: no EXIF/metadata written
     return out
@@ -317,6 +316,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Hotel photo + price grid (Trivago, optional Hotelist). No browser, no key.")
     ap.add_argument("city"); ap.add_argument("arrival"); ap.add_argument("departure")
     ap.add_argument("--adults", type=int, default=None)
+    ap.add_argument("--children", type=int, default=None, help="default: your settings")
+    ap.add_argument("--ages", help="children's ages, comma-separated (default: your settings)")
     ap.add_argument("--currency", default=None)
     ap.add_argument("--top", type=int, default=8,
                     help=f"hotels to show (default 8; at most {MAX_CHECKED} with --dealbreakers/--guest-photos "
@@ -342,7 +343,10 @@ def main(argv=None):
             sys.exit(err)
     cur = S.cur(a.currency)
     country = (S.get("country") or "US").upper()
-    rows = trivago_rows(a.city, a.arrival, a.departure, a.adults or 1, cur, country)
+    check_dates(a.arrival, a.departure, hotel=True)
+    check_party(a.adults, a.children)
+    ages = S._coerce("children_ages", a.ages) if a.ages else S.get("children_ages")
+    rows = trivago_rows(a.city, a.arrival, a.departure, a.adults, cur, country, a.children, ages)
     rows = [r for r in rows if r["review"] >= a.min_review and (a.max_stay is None or r["stay"] <= a.max_stay)]
     rows.sort(key=(lambda r: r["stay"]) if a.sort == "price" else (lambda r: (-r["review"], r["stay"])))
     rows = rows[:a.top]
@@ -356,7 +360,8 @@ def main(argv=None):
     if a.json:
         print(json.dumps({"grid": out, "hotels": rows}, ensure_ascii=False, indent=1))
         return
-    print(f"Hotels in {a.city}, {a.arrival} -> {a.departure}, {a.adults or 1} adult(s), {cur} "
+    print(f"Hotels in {a.city}, {a.arrival} -> {a.departure}, {a.adults} adult(s)"
+          + (f" + {a.children} child(ren)" if a.children else "") + f", {cur} "
           f"(Trivago deals, sorted by {a.sort}; re-check the price before you pay)")
     print("\n".join(text_lines(rows)))
     print(f"\nPHOTO GRID: {out}")
@@ -486,4 +491,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         _selftest()
     else:
-        main()
+        raise SystemExit(run_cli(main))

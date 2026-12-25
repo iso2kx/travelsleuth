@@ -51,10 +51,10 @@ import os
 import re
 import sys
 import time
-import unicodedata
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import fold as _fold, run_cli  # noqa: E402
 
 UA = {"User-Agent": "free-travel-pricing/1.0", "content-type": "application/json", "accept": "application/json"}
 TRIP = "https://www.trip.com/restapi/soa2"
@@ -110,12 +110,6 @@ _CITY_ALIASES = [
     {"porto", "oporto"}, {"marseille", "marseilles"}, {"bucharest", "bucuresti"}, {"krakow", "cracow"},
     {"saigon", "hcmc"}, {"beijing", "peking"}, {"hague", "haag"}, {"antwerp", "antwerpen"},
 ]
-
-
-def _fold(s):
-    """Lower case, accents removed ('Hôtel' -> 'hotel')."""
-    s = unicodedata.normalize("NFKD", s or "")
-    return "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
 
 
 def _city_words(city):
@@ -913,4 +907,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         _selftest()
     else:
-        raise SystemExit(main())
+        raise SystemExit(run_cli(main))

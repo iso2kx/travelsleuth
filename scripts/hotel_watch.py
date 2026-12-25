@@ -56,6 +56,7 @@ Cron example (check every 6 hours; prints, so mails, only when the exit code is 
 Stop the cron after your cancel-by date. The script exits 2 by itself once it has passed.
 """
 import json
+import math
 import os
 import re
 import sys
@@ -63,6 +64,7 @@ import time
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import fold  # noqa: E402
 
 STATE_DIR = os.environ.get("FTP_STATE_DIR") or os.path.join(
     os.path.expanduser("~"), ".local", "share", "free-travel-pricing", "hotel_watch")
@@ -74,9 +76,9 @@ _STOP = {"hotel", "hotels", "the", "and", "by", "of", "de", "da", "do", "la", "l
 # ------------------------------------------------------------ name matching
 def _tokens(name, city=""):
     """Distinctive lower-case words of a hotel name. City words and filler words do not count."""
-    stop = _STOP | set(re.findall(r"\w+", (city or "").lower()))
-    toks = {w for w in re.findall(r"\w+", (name or "").lower()) if w not in stop}
-    return toks or set(re.findall(r"\w+", (name or "").lower()))
+    stop = _STOP | set(re.findall(r"\w+", fold(city)))
+    toks = {w for w in re.findall(r"\w+", fold(name)) if w not in stop}
+    return toks or set(re.findall(r"\w+", fold(name)))
 
 
 # Words that may be extra in the matched name without making it a different hotel.
@@ -104,10 +106,10 @@ def pick_hotel(query, names, city=""):
     return exact[0] if len(exact) == 1 else None
 
 
-def _num(s):
+def _num(s, currency=None):
     """'1,033.50' / '286€' / '€1.033,50' -> float, else None."""
-    from hotels import _num as n
-    return n(s)
+    from _common import parse_amount
+    return parse_amount(s, currency)
 
 
 # ------------------------------------------------------------ price sources
@@ -134,14 +136,14 @@ def trivago_quote(name, city, ci, co, *, adults, rooms, currency, country):
     if i is None:
         seen = ", ".join(names[:4]) or "no results"
         return {"status": "notfound", "error": f"trivago: no single match for {name!r} ({seen})"[:200]}
-    deals = [d for d in acc[i].get("deals") or [] if isinstance(d, dict) and _num(d.get("price_per_stay"))]
+    deals = [d for d in acc[i].get("deals") or [] if isinstance(d, dict) and _num(d.get("price_per_stay"), currency)]
     if not deals:
         return {"status": "notfound", "error": f"trivago: {names[i]} has no price for these dates"}
-    best = min(deals, key=lambda d: _num(d["price_per_stay"]))
+    best = min(deals, key=lambda d: _num(d["price_per_stay"], currency))
     got = str(best.get("currency") or currency).upper()
     if got != currency:
         return {"status": "fault", "error": f"trivago priced in {got}, asked {currency}"}
-    return {"status": "ok", "price": _num(best["price_per_stay"]), "seller": best.get("advertiser"),
+    return {"status": "ok", "price": _num(best["price_per_stay"], currency), "seller": best.get("advertiser"),
             "link": best.get("deal_url"), "hotel": names[i], "source": "trivago"}
 
 
@@ -202,7 +204,7 @@ def wego_quote(name, city, ci, co, *, adults, rooms, currency, country, hotel_id
 
 
 def _wordset(name):
-    return frozenset(re.findall(r"\w+", (name or "").lower()))
+    return frozenset(re.findall(r"\w+", fold(name)))
 
 
 def vet_name(q, name, city, known, accept_name):
@@ -336,9 +338,9 @@ def _run(argv):
         cb = date.fromisoformat(a.cancel_by) if a.cancel_by else None
     except ValueError:
         ap.error("dates must be YYYY-MM-DD")
-    if co <= ci or a.paid <= 0 or a.rooms < 1:
+    if co <= ci or not (math.isfinite(a.paid) and a.paid > 0) or a.rooms < 1:
         ap.error("checkout must be after checkin; --paid and --rooms must be positive")
-    if a.min_drop is not None and a.min_drop < 0:
+    if a.min_drop is not None and not (math.isfinite(a.min_drop) and a.min_drop >= 0):
         ap.error("--min-drop must be 0 or more")
     label = f"HOTEL WATCH {a.name}, {a.city} {a.checkin}..{a.checkout}"
     today = date.today()

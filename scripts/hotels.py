@@ -19,11 +19,9 @@ import os
 import re
 import sys
 import time
-import urllib.parse
-import urllib.request
-from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import InputError, check_dates, check_party, parse_amount as _num  # noqa: E402
 from _mcp import McpClient, McpError  # noqa: E402
 
 WEGO_URL = "https://mcp.wego.com/public-app/v1/mcp"
@@ -38,25 +36,18 @@ def _client(url, gap=1.0):
 
 
 def nights_between(ci, co):
-    return max(1, (date.fromisoformat(co) - date.fromisoformat(ci)).days)
+    """Nights of a stay. Raises InputError for a bad, past or reversed date pair (a check-out before the
+    check-in used to be priced as one night)."""
+    return check_dates(ci, co, hotel=True)
 
 
-def _num(s):
-    """Price text -> float, for both '1,033' / '1,033.50' and European '1.033' / '1.033,50'."""
-    m = re.search(r"\d[\d.,\s\u00a0\u202f]*", str(s or ""))
-    if not m:
-        return None
-    t = re.sub(r"[\s\u00a0\u202f]", "", m.group(0)).rstrip(".,")
-    if "," in t and "." in t:  # the later separator is the decimal one
-        t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
-    elif "," in t:
-        t = t.replace(",", ".") if re.fullmatch(r"\d+,\d{1,2}", t) else t.replace(",", "")
-    elif "." in t and re.fullmatch(r"\d{1,3}(\.\d{3})+", t):
-        t = t.replace(".", "")  # 1.033 = one thousand thirty-three
-    try:
-        return float(t)
-    except ValueError:
-        return None
+def ages_for(children, children_ages):
+    """The first `children` ages. Hotels price a child by age, so a missing age is an input error."""
+    ages = list(children_ages or [])[:children or 0]
+    if len(ages) < (children or 0):
+        raise InputError(f"hotels need the age of every child: got {len(ages)} age(s) for {children} "
+                         "child(ren) (--ages 5,9, or children_ages in settings.py)")
+    return ages
 
 
 # ---------------------------------------------------------------- Wego
@@ -74,14 +65,11 @@ def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1
     """City (or near=(lat, lon)) search, cheapest first. Up to 100 x pages hotels."""
     c = _client(WEGO_URL)
     n = nights_between(ci, co)
-    per_room = max(1, adults // rooms)
-    room_list = [{"adultsCount": per_room, "childrenCount": 0} for _ in range(rooms)]
-    room_list[0]["adultsCount"] += adults - per_room * rooms
+    check_party(adults, children, rooms)
+    each, extra = divmod(adults, rooms)  # 5 adults in 3 rooms = 2 + 2 + 1
+    room_list = [{"adultsCount": each + (i < extra), "childrenCount": 0} for i in range(rooms)]
     if children:
-        ages = list(children_ages)[:children]
-        if len(ages) < children:
-            raise ValueError("children_ages is required for hotels when children > 0 (set it in settings.py)")
-        room_list[0].update(childrenCount=children, childrenAges=ages)
+        room_list[0].update(childrenCount=children, childrenAges=ages_for(children, children_ages))
     args = {"checkIn": ci, "checkOut": co, "rooms": room_list, "currencyCode": currency, "siteCode": country}
     if near:
         args["geoSearch"] = {"latitude": near[0], "longitude": near[1], "radius": max(10, radius_km)}
@@ -184,6 +172,7 @@ def _sk_tool(*need):
 def sk_hotels(city, ci, co, *, adults=2, children=0, rooms=1, currency="USD", limit=100):
     import skiplagged as sk
     n = nights_between(ci, co)
+    check_party(adults, children, rooms)
     sc = sk._call(_sk_tool("city", "checkin", "checkout"), {
         "city": city, "checkin": ci, "checkout": co, "limit": min(limit, 100), "sort": "price",
         "currency": currency, "numRooms": rooms, "numAdults": adults, "numChildren": children})
@@ -204,12 +193,15 @@ def sk_hotels(city, ci, co, *, adults=2, children=0, rooms=1, currency="USD", li
 
 
 def sk_hotel_rooms(hotel_id, ci, co, *, adults=2, children=0, rooms=1, currency="USD"):
-    """Live rooms for one hotel WITH taxes. Totals are USD from Skiplagged (converted if asked)."""
+    """Live rooms for one hotel WITH taxes. Totals are USD from Skiplagged (converted if asked).
+    Raises McpError when Skiplagged sends no exchange rate: USD amounts are never labelled as another currency."""
     import skiplagged as sk
     d = sk._call(_sk_tool("hotelId", "checkin", "checkout"), {
         "hotelId": int(hotel_id), "checkin": ci, "checkout": co, "currency": currency,
         "numRooms": rooms, "numAdults": adults, "numChildren": children, "live": True})
-    rate = ((d.get("pricing") or {}).get("rate") or 1.0) if currency.upper() != "USD" else 1.0
+    rate = 1.0 if currency.upper() == "USD" else (d.get("pricing") or {}).get("rate")
+    if not rate:
+        raise McpError(f"skiplagged: no USD to {currency.upper()} rate in the answer, so its room prices were not used")
     out = []
     for r in d.get("rooms") or []:
         t = r.get("totalPriceInDollars")
@@ -229,27 +221,54 @@ def _tv_call(tool, args):
     return c.call(tool, args)
 
 
+def trivago_list(sc):
+    """The hotel list in a Trivago answer: "accommodations" can be a list or a JSON string."""
+    hotels = sc.get("output") if isinstance(sc, dict) and "output" in sc else sc
+    if isinstance(hotels, dict):
+        hotels = hotels.get("accommodations") or hotels.get("results") or []
+    if isinstance(hotels, str):
+        try:
+            hotels = json.loads(hotels)
+        except ValueError:
+            raise McpError("trivago: unexpected answer shape") from None
+    return [h for h in hotels or [] if isinstance(h, dict)]
+
+
+def trivago_best_deals(hotels, currency):
+    """[(hotel, its cheapest deal, stay price)], only deals priced in `currency`. Raises McpError when
+    Trivago answered in another currency only: those numbers cannot be compared or relabelled."""
+    out, other = [], set()
+    for h in hotels:
+        deals = []
+        for d in h.get("deals") or []:
+            p = _num(d.get("price_per_stay"), currency)
+            cur = str(d.get("currency") or currency).upper()
+            if p and cur == currency:
+                deals.append((p, d))
+            elif p:
+                other.add(cur)
+        if deals:
+            p, d = min(deals, key=lambda x: x[0])
+            out.append((h, d, p))
+    if other and not out:
+        raise McpError(f"trivago priced in {'/'.join(sorted(other))}, asked {currency}")
+    return out
+
+
 def trivago_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1, currency="USD",
                    country="US", near=None):
     args = {"arrival": ci, "departure": co, "adults": adults, "rooms": rooms, "currency": currency,
             "country": country}
+    n = nights_between(ci, co)
+    check_party(adults, children, rooms)
     if children:
-        args.update(children=children, children_ages=",".join(map(str, list(children_ages)[:children])))
+        args.update(children=children, children_ages=",".join(map(str, ages_for(children, children_ages))))
     if near:
         sc = _tv_call("trivago-accommodation-radius-search", {**args, "latitude": near[0], "longitude": near[1]})
     else:
         sc = _tv_call("trivago-accommodation-search", {**args, "query": city})
-    hotels = sc.get("output") if isinstance(sc, dict) and "output" in sc else sc
-    if isinstance(hotels, dict):
-        hotels = hotels.get("accommodations") or hotels.get("results") or []
-    n = nights_between(ci, co)
     out = []
-    for h in hotels or []:
-        deals = [d for d in h.get("deals") or [] if _num(d.get("price_per_stay"))]
-        if not deals:
-            continue
-        best = min(deals, key=lambda d: _num(d["price_per_stay"]))
-        total = _num(best["price_per_stay"])
+    for h, best, total in trivago_best_deals(trivago_list(sc), currency):
         out.append({"source": "trivago", "name": h.get("accommodation_name"), "total": total,
                     "per_night": round(total / n, 2), "tax_note": "as advertised",
                     "stars": h.get("hotel_rating"), "score": _num(h.get("review_rating")),

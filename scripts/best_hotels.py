@@ -29,6 +29,9 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hotels as H  # noqa: E402
 import settings as S  # noqa: E402
+from _common import InputError, check_party, fold, run_cli  # noqa: E402
+
+SOURCES = ("wego", "skiplagged", "trivago")
 
 _STOP = {"hotel", "hotels", "hostel", "the", "by", "and", "resort", "suites", "suite", "residence", "inn",
          "guesthouse", "guest", "house", "a", "at", "of", "sha", "plus", "extra", "hostels", "apartment",
@@ -36,7 +39,9 @@ _STOP = {"hotel", "hotels", "hostel", "the", "by", "and", "resort", "suites", "s
 
 
 def _toks(s):
-    return {w for w in re.sub(r"[^a-z0-9 ]", " ", (s or "").lower()).split() if w not in _STOP and len(w) > 1}
+    # accents folded ("Hôtel Méridien" = "Hotel Meridien"); \w keeps names in other scripts
+    return {w for w in re.sub(r"[\W_]", " ", fold(s)).split()
+            if w not in _STOP and (len(w) > 1 or not w.isascii())}
 
 
 def _km(a, b):
@@ -99,17 +104,23 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
                 country=None, min_review=None, min_stars=None, max_night=None, near=None, sort="price",
                 confirm=3, sources=None, property_types=None, private=None):
     st = S.load()
-    adults = adults or st["adults"]
+    adults = st["adults"] if adults is None else adults
     children = st["children"] if children is None else children
     children_ages = children_ages if children_ages is not None else st["children_ages"]
-    rooms = rooms or st["rooms"]
-    currency = (currency or st["currency"]).upper()
-    country = (country or st["country"]).upper()
+    rooms = st["rooms"] if rooms is None else rooms
+    currency = S.cur(currency)
+    country = S._coerce("country", country) if country else st["country"]
     min_review = st["min_review"] if min_review is None else min_review
     min_stars = st["min_stars"] if min_stars is None else min_stars
     private = st["private_rooms"] if private is None else private
-    sources = sources or [s for s in ("wego", "skiplagged", "trivago") if S.source_on(s)]
+    sources = [s.strip().lower() for s in sources] if sources else [s for s in SOURCES if S.source_on(s)]
+    bad = [s for s in sources if s not in SOURCES]
+    if bad or not sources:
+        raise InputError(f"unknown source {bad[0]!r}: use {', '.join(SOURCES)}" if bad else
+                         "every hotel source is turned off (settings.py set sources.wego yes)")
     n = H.nights_between(ci, co)
+    check_party(adults, children, rooms)  # wrong input fails here, once, not as "FAIL" for every source
+    H.ages_for(children, children_ages)
     jobs = {
         "wego": lambda: H.wego_hotels(city, ci, co, adults=adults, children=children, children_ages=children_ages,
                                       rooms=rooms, currency=currency, country=country, min_review=min_review,
@@ -127,7 +138,7 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
             t0 = time.time()
             out = fn()
             return out, round(time.time() - t0, 1)
-        futs = {s: ex.submit(timed, jobs[s]) for s in sources if s in jobs}
+        futs = {s: ex.submit(timed, jobs[s]) for s in sources}
         for s, f in futs.items():
             try:
                 results[s], secs = f.result(timeout=240)
@@ -215,7 +226,9 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
             taxed = {s: p for s, p in m["prices"].items() if m["notes"].get(s) != "excl. tax"}
             src, best = min((taxed or m["prices"]).items(), key=lambda kv: kv[1])
             m.update(best=best, best_source=src, tax_known=bool(taxed))
-    rows = [m for m in rows if not m.get("drop")]
+    # the live check can raise a price (tax added) or fill in a score: filter again on the real values
+    rows = [m for m in rows if not m.get("drop") and keep(m)]
+    confirmed = sum(1 for m in rows if m.get("confirmed"))
     if private:  # private rooms confirmed by room list go first; unchecked rows keep their list price
         rows.sort(key=lambda m: m["best"])
     if sort == "score":
@@ -257,9 +270,17 @@ def _main(argv):
     ap.add_argument("--sources", help="comma list: wego,skiplagged,trivago")
     ap.add_argument("--top", type=int, default=15); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    near = tuple(float(x) for x in a.near.split(",")) if a.near else None
+    near = None
+    if a.near:
+        try:
+            lat, lon = (float(x) for x in a.near.split(","))
+            near = (lat, lon) if abs(lat) <= 90 and abs(lon) <= 180 else None
+        except ValueError:
+            pass
+        if near is None:
+            raise InputError(f"--near must be LAT,LON (e.g. 35.6812,139.7671), got {a.near!r}")
     r = best_hotels(a.city, a.checkin, a.checkout, adults=a.adults, children=a.children,
-                    children_ages=[int(x) for x in a.ages.split(",")] if a.ages else None, rooms=a.rooms,
+                    children_ages=S._coerce("children_ages", a.ages) if a.ages else None, rooms=a.rooms,
                     currency=a.currency, country=a.country, min_review=a.min_review, min_stars=a.min_stars,
                     max_night=a.max_night, near=near, sort=a.sort, confirm=a.confirm,
                     sources=a.sources.split(",") if a.sources else None, private=a.private,
@@ -272,6 +293,8 @@ def _main(argv):
           f"{r['rooms']} room{'s' if r['rooms'] > 1 else ''}; {cur} for the whole stay, sorted by {a.sort})")
     for s, v in r["sources"].items():
         print(f"  {s:10} " + (f"ok   {v['rows']} hotels  {v['secs']}s" if v["ok"] else f"FAIL {v['error'][:110]}"))
+    if not r["rows"] and not any(v["ok"] for v in r["sources"].values()):
+        print("Every source failed: this does NOT mean that there are no hotels. Run it again later."); return 2
     if not r["rows"]:
         print("No hotels from any source after filters. Relax the filters or re-run later."); return 1
     print(f"\n{'#':>2} {'BEST':>7} {'/NIGHT':>7} {'FROM':10} {'WEGO':>7} {'TRIVAGO':>8} {'SKIP':>9}  {'SCORE':>9}  HOTEL")
@@ -314,4 +337,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

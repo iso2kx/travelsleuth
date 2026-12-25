@@ -10,7 +10,10 @@ ballparks; its booking_links are undated affiliate searches (don't hand them to 
 search results include neighbouring cities (a search for one city can return the next city over); by default
 rows whose city != the requested city are dropped. --all keeps them.
 """
-import argparse, json, sys, urllib.request
+import argparse, json, os, sys, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import fold, run_cli  # noqa: E402
 
 URL = "https://hotelist.com/mcp"
 
@@ -22,9 +25,12 @@ def call(tool, args):
                                              "Accept": "application/json, text/event-stream",
                                              # Cloudflare 403s the default "Python-urllib/x" UA; curl + named UAs pass
                                              "User-Agent": "free-travel-pricing-hotelist/1.0"})
-    d = json.load(urllib.request.urlopen(req, timeout=40))
-    if "error" in d:
-        sys.exit(f"hotelist error: {d['error']}")
+    try:
+        d = json.load(urllib.request.urlopen(req, timeout=40))
+    except ValueError:
+        raise RuntimeError("hotelist did not answer with JSON") from None
+    if "error" in d or "result" not in d:
+        sys.exit(f"hotelist error: {d.get('error', 'no result in the answer')}")
     text = d["result"]["content"][0]["text"]
     if d["result"].get("isError"):  # e.g. 'Hotel not found' for a slug without its -<id> suffix
         sys.exit(f"hotelist: {text}")
@@ -32,7 +38,7 @@ def call(tool, args):
 
 
 def same_city(row_city, wanted):
-    norm = lambda s: s.lower().replace("-", " ").strip()
+    norm = lambda s: fold(s).replace("-", " ").strip()
     return norm(row_city) == norm(wanted)
 
 
@@ -51,9 +57,11 @@ def main(argv=None):
         rows = call("search_hotels", args)["hotels"]
         kept = rows if a.all else [r for r in rows if same_city(r["city"], a.city)]
         for r in kept:
-            print(f"{r['ai_rating']:4.1f}  ${r['price_per_night_usd']:<4} {r['km_from_center'] or 0:5.1f} km  "
-                  f"{r['name'][:44]:44}  {r['url']}")
-            print(f"      + {' | '.join(r['pros'])}" + (f"\n      - {' | '.join(r['cons'])}" if r["cons"] else ""))
+            num = lambda k, spec: "?" if r.get(k) is None else format(r[k], spec)  # new hotels lack some values
+            print(f"{num('ai_rating', '.1f'):>4}  ${num('price_per_night_usd', ''):<4} "
+                  f"{num('km_from_center', '.1f'):>5} km  {r['name'][:44]:44}  {r.get('url') or ''}")
+            print(f"      + {' | '.join(r.get('pros') or ['-'])}"
+                  + (f"\n      - {' | '.join(r['cons'])}" if r.get("cons") else ""))
         if len(kept) < len(rows):
             print(f"({len(rows) - len(kept)} rows from other cities dropped: "
                   f"{sorted({r['city'] for r in rows if not same_city(r['city'], a.city)})}; --all to keep)")
@@ -63,9 +71,9 @@ def main(argv=None):
         print(json.dumps(r, indent=1, ensure_ascii=False))
     else:
         for r in call("list_cities", {"country": a.country} if a.country else {})["cities"]:
-            print(f"{r['hotels']:5}  {r['avg_ai_rating']:4}  {r['city']}, {r['country']}")
+            print(f"{r['hotels']:5}  {r.get('avg_ai_rating') or '?':4}  {r['city']}, {r['country']}")
 
 
 if __name__ == "__main__":
     assert same_city("chiang-mai", "Chiang Mai") and not same_city("Sintra", "Lisbon")
-    main()
+    raise SystemExit(run_cli(main))
