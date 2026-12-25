@@ -40,6 +40,34 @@ def _norm(code):
     return c2 if "." in c2 else c
 
 
+# Words that are part of many airline names but identify none: "flights.asia" is not AirAsia, "air.com" is
+# not Air France, "china.com" is not China Eastern.
+_VAGUE = {"air", "airline", "airlines", "airways", "fly", "flight", "flights", "jet", "sky", "travel", "tickets",
+          "asia", "america", "american", "africa", "europe", "china", "japan", "india", "thai", "thailand", "vietnam",
+          "singapore", "malaysia", "philippine", "philippines", "hong", "hongkong", "royal", "bangkok", "dubai"}
+
+
+def _stem(domain):
+    """The registered name in a domain: 'worldwide.easyjet.com' -> 'easyjet', 'batikair.com.my' -> 'batikair'."""
+    labels = domain.split(".")[:-1]
+    if len(labels) > 1 and labels[-1] in ("com", "co", "net", "org"):
+        labels = labels[:-1]
+    return re.sub(r"[^a-z0-9]", "", labels[-1]) if labels else ""
+
+
+def _names_airline(domain, airline_names):
+    """Does the domain spell the start of an airline's name, at least its whole first word?
+    'bangkokair.com' + 'Bangkok Airways' yes; '12go.asia' + 'Thai AirAsia' no."""
+    stem = _stem(domain)
+    stems = {stem, re.sub(r"^fly", "", stem)}
+    for a in airline_names:
+        words = re.findall(r"[a-z0-9]+", (a or "").lower())
+        for s in stems:
+            if len(s) >= 3 and s not in _VAGUE and words and len(s) >= len(words[0]) and "".join(words).startswith(s):
+                return True
+    return False
+
+
 def seller_info(code, name=None, airline_names=()):
     """Classify one seller code (Wego `integration_code`, e.g. 'waya.travel')."""
     t = _table()
@@ -55,10 +83,6 @@ def seller_info(code, name=None, airline_names=()):
     if raw in direct or c in direct:
         out.update(kind="airline", known=True)
         return out
-    stem = re.sub(r"\.(com|co\.jp|co\.uk|in|net)(-\w+)?$", "", c).split(".")[-1].replace("fly", "").replace("-", "")
-    if len(stem) >= 3 and any(stem in a.lower().replace(" ", "") for a in airline_names if a):
-        out["kind"] = "airline"
-        return out
     agencies = t.get("agencies", {})
     s = agencies.get(c) or agencies.get(raw)
     if s is None:
@@ -70,6 +94,8 @@ def seller_info(code, name=None, airline_names=()):
         out.update(name=s.get("name", out["name"]), known=True)
         if s.get("note"):
             out["note"] = s["note"]
+    elif _names_airline(c, airline_names):  # only after the agency list: a listed agency is never an airline
+        out["kind"] = "airline"
     return out
 
 
