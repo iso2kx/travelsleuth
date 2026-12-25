@@ -21,12 +21,17 @@ Notes:
   verified. For the stops you'll actually book, re-check with hotel_verify.py (live
   Booking.com). The planner labels them as ballpark.
 - Flight legs are one-way cheapest each; --max-hours caps absurd routings.
+- Flights are totals for your party (--adults/--children/--cabin, else settings.py). Google Hotels
+  prices are for its standard occupancy: the number of adults does not change them.
+- When a leg or a hotel has no price, the total is marked INCOMPLETE, names what is missing, and the
+  exit code is 2.
 """
 import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import fix_path, normalize_currency, fx_note  # noqa: E402
+from _common import (fix_path, normalize_currency, fx_note, airports, check_dates, InputError,  # noqa: E402
+                     SearchBackendError, run_cli)
 fix_path()
 
 from flight_prices import fares  # noqa: E402
@@ -40,9 +45,16 @@ def _hm(minutes):
     return f"{h}h{m:02d}m"
 
 
-def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600):
-    """home = IATA str; stops = [(city, airport, checkin, checkout), ...].
-    Returns dict with flight legs, hotel stays, and totals."""
+def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, **party):
+    """home = IATA str; stops = [(city, airport, checkin, checkout), ...]; party = adults, children, cabin
+    for the flights. Returns dict with flight legs, hotel stays, and totals. "missing" names every leg or
+    hotel without a price; "grand_total" is None unless "missing" is empty."""
+    airports(home)
+    for k, (city, apt, ci, co) in enumerate(stops):
+        airports(apt)
+        check_dates(ci, co, hotel=True)
+        if k and ci < stops[k - 1][3]:
+            raise InputError(f"{city}: check-in {ci} is before the check-out of the stop before it ({stops[k - 1][3]})")
     import settings as S
     currency = normalize_currency(S.cur(currency))
     flights = []
@@ -51,21 +63,32 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600):
     dates = [stops[0][2]] + [s[2] for s in stops[1:]] + [stops[-1][3]]
     for i in range(len(seq) - 1):
         dep, arr, d = seq[i], seq[i + 1], dates[i]
-        rows = fares(dep, arr, d, currency=currency, max_hours=max_hours, cache_ttl=cache_ttl)
+        err = None
+        try:
+            rows = fares(dep, arr, d, currency=currency, max_hours=max_hours, cache_ttl=cache_ttl, **party)
+        except SearchBackendError as e:  # one leg that fails must not lose the rest of the plan
+            rows, err = [], str(e)[:200]
         best = rows[0] if rows else None
-        flights.append({"dep": dep, "arr": arr, "date": d, "best": best})
+        flights.append({"dep": dep, "arr": arr, "date": d, "best": best, "error": err})
 
     hotels = []
     for city, apt, ci, co in stops:
-        nights, lowest, rows = hotel_run(city, ci, co, currency=currency, limit=3, cache_ttl=cache_ttl)
+        err, nights = None, check_dates(ci, co, hotel=True)
+        try:
+            nights, lowest, rows = hotel_run(city, ci, co, currency=currency, limit=3, cache_ttl=cache_ttl)
+        except RuntimeError as e:
+            lowest, rows, err = None, [], str(e)[:200]
         hotels.append({"city": city, "checkin": ci, "checkout": co, "nights": nights,
-                       "lowest": lowest, "picks": rows})
+                       "lowest": lowest, "picks": rows, "error": err})
 
     flight_total = sum(f["best"]["price"] for f in flights if f["best"])
     hotel_total = sum(h["lowest"] for h in hotels if h["lowest"])
-    return {"home": home, "currency": currency, "flights": flights, "hotels": hotels,
-            "flight_total": flight_total, "hotel_total": hotel_total,
-            "grand_total": flight_total + hotel_total}
+    missing = ([f"flight {f['dep']}→{f['arr']} {f['date']}" for f in flights if not f["best"]]
+               + [f"hotel in {h['city']}" for h in hotels if not h["lowest"]])
+    return {"home": home, "currency": currency, "flights": flights, "hotels": hotels, "party": party,
+            "flight_total": flight_total, "hotel_total": hotel_total, "missing": missing,
+            "priced_so_far": flight_total + hotel_total,
+            "grand_total": None if missing else flight_total + hotel_total}
 
 
 def _main(argv):
@@ -75,27 +98,31 @@ def _main(argv):
     ap.add_argument("stops", nargs="+", help="each stop as CITY:AIRPORT:CHECKIN:CHECKOUT")
     ap.add_argument("--currency", default=None, help="default: your settings.py currency")
     ap.add_argument("--max-hours", type=int, default=None)
+    ap.add_argument("--adults", type=int, default=None, help="for the flights; default: your settings")
+    ap.add_argument("--children", type=int, default=None, help="for the flights; default: your settings")
+    ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"], help="default: your settings")
     ap.add_argument("--no-cache", action="store_true")
-    a = ap.parse_args(argv)
     import settings as S
+    a = S.fill_party(ap.parse_args(argv))
     cur = normalize_currency(S.cur(a.currency))
     stops = []
     for s in a.stops:
         parts = s.split(":")
         if len(parts) != 4:
-            print(f"Bad stop '{s}' — expected CITY:AIRPORT:CHECKIN:CHECKOUT"); return 1
+            raise InputError(f"bad stop {s!r}: expected CITY:AIRPORT:CHECKIN:CHECKOUT")
         stops.append(tuple(parts))
     res = plan(a.home, stops, currency=cur, max_hours=a.max_hours,
-               cache_ttl=0 if a.no_cache else 3600)
+               cache_ttl=0 if a.no_cache else 3600, adults=a.adults, children=a.children, cabin=a.cabin)
 
-    print(f"\n=== TRIP PLAN from {a.home}  ({cur}) ===")
+    who = f"{a.adults} adult(s)" + (f" + {a.children} child(ren)" if a.children else "")
+    print(f"\n=== TRIP PLAN from {a.home}  ({cur}; flights for {who}, {a.cabin}) ===")
     print(fx_note(cur))
 
     print("\n✈️  FLIGHTS")
     for f in res["flights"]:
         b = f["best"]
         if not b:
-            print(f"  {f['dep']}→{f['arr']} {f['date']}:  (no fare — thin/rate-limited, retry)")
+            print(f"  {f['dep']}→{f['arr']} {f['date']}:  NOT PRICED: {f['error'] or 'Google lists no fare'}")
             continue
         arr = b["arrive"] + (f"+{b['plus_days']}" if b.get("plus_days") else "")
         print(f"  {f['dep']}→{f['arr']} {f['date']}:  {cur} {int(b['price']):>5}  "
@@ -105,7 +132,7 @@ def _main(argv):
     print("\n🏨 HOTELS (Google Hotels dated ballpark — verify before booking)")
     for h in res["hotels"]:
         if not h["lowest"]:
-            print(f"  {h['city']} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  (no result, retry)")
+            print(f"  {h['city']} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  NOT PRICED: {h['error'] or 'no result, retry'}")
             continue
         per = h["lowest"] / h["nights"]
         top = h["picks"][0]["name"][:34] if h["picks"] else ""
@@ -113,12 +140,16 @@ def _main(argv):
               f"{cur} {int(h['lowest']):>4} ({int(per)}/nt)  e.g. {top}")
     print(f"  hotels subtotal: {cur} {int(res['hotel_total'])}")
 
-    print(f"\n💰 GRAND TOTAL: {cur} {int(res['grand_total'])}  "
-          f"(flights {int(res['flight_total'])} + hotels {int(res['hotel_total'])})")
+    parts = f"(flights {int(res['flight_total'])} + hotels {int(res['hotel_total'])})"
+    if res["missing"]:
+        print(f"\n⚠️ TOTAL INCOMPLETE: {cur} {int(res['priced_so_far'])} so far {parts}. "
+              f"NOT included: {', '.join(res['missing'])}")
+    else:
+        print(f"\n💰 GRAND TOTAL: {cur} {int(res['grand_total'])}  {parts}")
     print("   ⚠️ hotels are ballpark 'from' rates; re-verify the ones you'll book with "
           "hotel_verify.py (live Booking.com).")
-    return 0
+    return 2 if res["missing"] else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

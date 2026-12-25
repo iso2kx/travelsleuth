@@ -75,6 +75,10 @@ hotel_verify.py (live Booking.com), which takes real occupancy params.
 import sys, os, re, time, base64
 from datetime import date, datetime, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import (InputError, backoff, cache_get, cache_set, check_dates, normalize_currency,  # noqa: E402
+                     run_cli, throttle)
+
 
 # ---- ts= protobuf builder (Google Hotels current schema) --------------------
 def _varint(n):
@@ -124,7 +128,17 @@ _IMPERSONATE = "chrome"
 # CNY — so a Google response rendered in CNY parsed ZERO prices and every card
 # was silently skipped. Never fork this again.
 _CUR_RE = (r"(?:[€£$¥₹₩฿₫₱₪₺]|(?:USD|EUR|GBP|SGD|CHF|SEK|NOK|DKK|AUD|CAD|JPY|INR|CNY|"
-           r"KRW|THB|MYR|IDR|VND|PHP|TWD|HKD|NZD|ZAR|AED|RM|Rp)\s?)\s*([0-9][0-9,.]*)")
+           r"KRW|THB|MYR|IDR|VND|PHP|TWD|HKD|NZD|ZAR|AED|PLN|CZK|HUF|TRY|RON|BGN|ISK|RSD|UAH|GEL|"
+           r"KZT|ILS|SAR|QAR|KWD|BHD|OMR|JOD|EGP|MAD|TND|KES|NGN|MOP|PKR|LKR|BDT|NPR|BRL|MXN|ARS|CLP|"
+           r"COP|PEN|UYU|CRC|DOP|RM|Rp)\s?)\s*([0-9][0-9,.]*)")
+
+
+def _price(text):
+    """Digits matched by _CUR_RE -> float. The page is requested in English (hl=en): ',' = thousands."""
+    try:
+        return float(text.rstrip(".,").replace(",", ""))
+    except ValueError:
+        return None
 
 # Absolute price floors are currency-blind: a legitimate USD 7/nt budget room on
 # a 1-night query totals 9 and used to be dropped by a flat `price < 10`. These
@@ -137,9 +151,66 @@ _MIN_PER_NIGHT_DEFAULT = 2  # USD/EUR/GBP/SGD/AUD/CAD/CHF... tier
 
 
 
-def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=None):
+def stay_total(text, nights):
+    """The WHOLE-STAY price in the text of a hotel card or a seller row, or None.
+
+    Google leads with the price per NIGHT and shows the stay total after it, or not at all (three
+    layouts seen on 2026-12-25 for the same 3-night search): "€59 €176 total 3 nights with taxes + fees",
+    "€53 €53 €159 Visit site", and only "€42 38% less than usual". Until then the first number was
+    printed as the total, so a 3-night stay looked three times cheaper than it was.
+    Without a stay total in the text the result is nightly x nights (Google rounds the nightly price).
+    """
+    m = re.search(_CUR_RE + r"\s*total\b", text)
+    if m:
+        return _price(m.group(1))
+    vals = [v for v in map(_price, re.findall(_CUR_RE, text)) if v]
+    if not vals:
+        return None
+    stay = vals[0] * nights
+    return next((v for v in vals[1:] if nights > 1 and 0.9 * stay <= v <= 1.6 * stay), stay)
+
+
+def parse_cards(html, nights, currency):
+    """Google Hotels results page -> rows; "price" is the total for the whole stay."""
+    from selectolax.lexbor import LexborHTMLParser
+    floor = _MIN_PER_NIGHT.get(currency, _MIN_PER_NIGHT_DEFAULT) * nights
+    rows = []
+    for c in LexborHTMLParser(html).css("div.uaTTDe"):
+        nm = c.css_first("h2.BgYkof")
+        nm = nm.text(strip=True) if nm else None
+        if not nm or any(j in nm.lower() for j in JUNK):
+            continue
+        # the separator matters: without it "€42" + "38% less than usual" reads as €4238
+        txt = c.text(separator=" ", strip=True)
+        nmatch = re.search(r"(\d+)\s*night", txt)  # sanity: is the card for our night count?
+        price = stay_total(txt, nights)
+        if price is None or price < floor:  # currency-aware floor per night, NOT a flat `< 10`
+            continue
+        rating = None
+        rel = c.css_first("span.KFi5wf.lA0BZ")
+        if rel:
+            try:
+                rating = float(rel.text(strip=True))
+            except ValueError:
+                pass
+        url = None
+        a = c.css_first("a[href]")
+        if a:
+            href = a.attributes.get("href")
+            if href and href.startswith("/travel/"):
+                url = "https://www.google.com" + href
+            elif href and href.startswith("http"):
+                url = href
+        rows.append({"name": nm, "price": price, "rating": rating,
+                     "nights_on_card": int(nmatch.group(1)) if nmatch else None,
+                     "url": url, "merchant": None, "offers": None,
+                     "merchant_status": "not_requested"})
+    return rows
+
+
+def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=None, nights=1):
     """Return {"status": ..., "offers": [{merchant, price}]} for one hotel's
-    Google Hotels entity page.
+    Google Hotels entity page. "price" is the total for `nights` nights.
 
     WHY: the results-list card shows only a single anonymous "from" price with no
     indication of WHICH booking site is quoting it. The per-merchant breakdown
@@ -173,7 +244,6 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
       "no_url"    caller passed nothing
       "error"     fetch/parse blew up
     """
-    import re as _re
     from selectolax.lexbor import LexborHTMLParser as _P
     if not entity_href:
         return {"status": "no_url", "offers": []}
@@ -221,12 +291,9 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
                 depth += 1
                 if cur is None:
                     break
-                m = _re.search(_CUR_RE, cur.text(strip=True))
-                if m:
-                    try:
-                        return float(m.group(1).replace(",", ""))
-                    except ValueError:
-                        return None
+                total = stay_total(cur.text(separator=" ", strip=True), nights)
+                if total is not None:
+                    return total
             return None
 
         # A. stable aria-label path
@@ -239,9 +306,7 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
         for nd in doc.css("div[data-id]"):
             did = nd.attributes.get("data-id", "")
             if did.startswith("j2tiVc_"):
-                m = _re.search(_CUR_RE, nd.text(strip=True))
-                price = float(m.group(1).replace(",", "")) if m else None
-                _add(did.split("_", 1)[1], price)
+                _add(did.split("_", 1)[1], stay_total(nd.text(separator=" ", strip=True), nights))
 
         offers = [{"merchant": k, "price": v} for k, v in found.items() if v is not None]
         offers.sort(key=lambda o: o["price"])
@@ -271,38 +336,29 @@ def fetch(params, location):
     except Exception:
         pass
     if not location:
-        raise ValueError("No location provided for hotel search.")
+        raise InputError("No location provided for hotel search.")
     slug = location.strip().replace(" ", "+").lower()
     res = primp.Client(impersonate=_IMPERSONATE).get(f"https://www.google.com/travel/hotels/{slug}", params=params)
-    assert res.status_code == 200, f"Google Hotels returned HTTP {res.status_code}"
+    if res.status_code != 200:
+        raise RuntimeError(f"Google Hotels returned HTTP {res.status_code}")
     return res
 
 
 def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4, cache_ttl=3600,
         merchants=False, max_workers=6, merchant_retries=1, _page_cache=None):
-    from selectolax.lexbor import LexborHTMLParser
-    try:
-        from _common import cache_get, cache_set, normalize_currency, throttle, backoff
-    except ImportError:
-        import os as _os
-        sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        from _common import cache_get, cache_set, normalize_currency, throttle, backoff
-
+    """-> (nights, lowest total or None, rows). An empty list means that Google answered and showed no
+    priced hotel; a request that keeps failing (offline, HTTP 429) raises RuntimeError."""
     currency = normalize_currency(currency, default="USD")
-    y1, m1, d1 = map(int, checkin.split("-"))
-    y2, m2, d2 = map(int, checkout.split("-"))
-    nights = max(1, (date(y2, m2, d2) - date(y1, m1, d1)).days)
+    nights = check_dates(checkin, checkout, hotel=True)
 
     # Cache key must include `merchants` AND `limit`: enrichment only touches
     # rows[:limit], so a limit=2 run would otherwise satisfy a later limit=8 read
     # and hand back rows 3-8 permanently un-enriched with no way to tell.
-    key = ("hotel_fares", location, checkin, checkout, currency, bool(merchants), int(limit))
+    # "stay-total": results cached before 2026-12-25 hold nightly prices labelled as totals.
+    key = ("hotel_fares", "stay-total", location, checkin, checkout, currency, bool(merchants), int(limit))
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
         return nights, (hit[0]["price"] if hit else None), hit[:int(limit)]
-
-    min_per_night = _MIN_PER_NIGHT.get(currency, _MIN_PER_NIGHT_DEFAULT)
-    min_total = min_per_night * nights
 
     ts = build_ts(location, checkin, checkout, currency)
     rows = []
@@ -310,53 +366,14 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
         throttle()  # process-wide pacing; Google returns empty on rapid-fire
         try:
             res = fetch({"ts": ts, "hl": "en", "curr": currency}, location)
-        except AssertionError as e:  # HTTP 429 after a burst: back off and retry, never crash
+        except InputError:
+            raise
+        except Exception as e:  # HTTP 429 after a burst, no network, timeout: back off and retry
             if attempt + 1 < tries:
                 backoff(attempt)
                 continue
             raise RuntimeError(f"{e} on {tries} tries; wait a minute and run again") from None
-        parser = LexborHTMLParser(res.text)
-        cards = parser.css("div.uaTTDe")
-        rows = []
-        for c in cards:
-            nm = c.css_first("h2.BgYkof")
-            nm = nm.text(strip=True) if nm else None
-            if not nm or any(j in nm.lower() for j in JUNK):
-                continue
-            txt = c.text(strip=True)
-            # sanity: confirm the card is actually for our night-count
-            nmatch = re.search(r"(\d+)\s*night", txt)
-            # shared _CUR_RE (was a divergent inline copy missing CNY)
-            prices = re.findall(_CUR_RE, txt)
-            if not prices:
-                continue
-            try:
-                price = float(prices[0].replace(",", ""))
-            except ValueError:
-                continue
-            # currency-aware per-night floor, NOT a flat `< 10` on the total
-            if price < min_total:
-                continue
-            rating = None
-            rel = c.css_first("span.KFi5wf.lA0BZ")
-            if rel:
-                try:
-                    rating = float(rel.text(strip=True))
-                except ValueError:
-                    pass
-            # Google Hotels entity URL (re-added — the rewrite had dropped it)
-            url = None
-            a = c.css_first("a[href]")
-            if a:
-                href = a.attributes.get("href")
-                if href and href.startswith("/travel/"):
-                    url = "https://www.google.com" + href
-                elif href and href.startswith("http"):
-                    url = href
-            rows.append({"name": nm, "price": price, "rating": rating,
-                         "nights_on_card": int(nmatch.group(1)) if nmatch else None,
-                         "url": url, "merchant": None, "offers": None,
-                         "merchant_status": "not_requested"})
+        rows = parse_cards(res.text, nights, currency)
         if rows:
             break
         backoff(attempt)  # jittered exponential; desyncs concurrent workers
@@ -377,7 +394,7 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
             # primp clients are not documented thread-safe: one per worker.
             cl = primp.Client(impersonate=_IMPERSONATE)
             return h, fetch_offers(h.get("url"), client=cl, retries=merchant_retries,
-                                   _page_cache=page_cache)
+                                   _page_cache=page_cache, nights=nights)
 
         workers = max(1, min(int(max_workers), len(targets)))
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -393,7 +410,8 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
                     h["best_offer_price"] = best
                     h["beats_headline"] = round(h["price"] - best, 2) if best < h["price"] else 0
 
-    cache_set(key, rows)
+    if rows:  # an empty page is usually transient ("try re-running"): never serve it again from the cache
+        cache_set(key, rows)
     lowest = rows[0]["price"] if rows else None
     return nights, lowest, rows[:int(limit)]
 
@@ -406,19 +424,22 @@ def run_flex(location, checkin, checkout, span=2, **kw):
     sorted cheapest-first. Reuses run()'s cache, so re-scans are nearly free.
     """
     from datetime import timedelta
-    d1 = date(*map(int, checkin.split("-")))
-    d2 = date(*map(int, checkout.split("-")))
-    trip = (d2 - d1).days
+    trip = check_dates(checkin, checkout, hotel=True)
+    d1 = date.fromisoformat(checkin)
     out = []
     for off in range(-int(span), int(span) + 1):
         ci = d1 + timedelta(days=off)
         co = ci + timedelta(days=trip)
         if ci < date.today():
             continue  # never quote a check-in in the past
-        n, lowest, hotels = run(location, ci.isoformat(), co.isoformat(), **kw)
+        err = None
+        try:
+            n, lowest, hotels = run(location, ci.isoformat(), co.isoformat(), **kw)
+        except RuntimeError as e:  # one bad day must not throw away the others
+            n, lowest, hotels, err = trip, None, [], str(e)[:200]
         out.append({"checkin": ci.isoformat(), "checkout": co.isoformat(),
                     "nights": n, "lowest": lowest, "hotels": hotels,
-                    "offset_days": off})
+                    "offset_days": off, "error": err})
     out.sort(key=lambda r: (r["lowest"] is None, r["lowest"]))
     return out
 
@@ -499,9 +520,23 @@ def main(argv):
         return 1
     location, checkin, checkout = argv[0], argv[1], argv[2]
     # optional positional: adults, limit, currency
-    # flags: --links --merchants --json --no-cache --flex[=N] --cities=A,B --save[=path]
+    # flags: --links --merchants --json --no-cache --flex[=N] --cities=A,B --save[=path] --workers=N --currency=XXX
     pos = [x for x in argv[3:] if not x.startswith("-")]
     flags = [x for x in argv[3:] if x.startswith("-")]
+    known = ("--links", "--merchants", "--json", "--no-cache", "--flex", "--cities", "--save", "--workers", "--currency")
+    for fl in flags:  # a typo such as --merchant used to be ignored without a word
+        if fl.split("=", 1)[0] not in known:
+            raise InputError(f"unknown option {fl!r}. Options: {' '.join(known)} (values as --flex=3)")
+
+    def _int(raw, what, lo):
+        try:
+            v = int(raw)
+        except ValueError:
+            v = None
+        if v is None or v < lo:
+            raise InputError(f"{what} must be a whole number from {lo}, got {raw!r} "
+                             "(order: LOCATION CHECKIN CHECKOUT [ADULTS] [LIMIT] [CURRENCY])")
+        return v
 
     def _flag_val(name, default=None):
         for f in flags:
@@ -511,18 +546,22 @@ def main(argv):
                 return f.split("=", 1)[1]
         return None
 
-    adults = pos[0] if len(pos) > 0 else 1
-    limit = pos[1] if len(pos) > 1 else 8
+    adults = _int(pos[0], "ADULTS", 1) if len(pos) > 0 else 1
+    limit = _int(pos[1], "LIMIT", 1) if len(pos) > 1 else 8
     import settings as S
-    currency = S.cur(pos[2] if len(pos) > 2 else None)
+    if "--currency" in flags:
+        raise InputError("write the currency as --currency=EUR")
+    currency = S.cur(_flag_val("--currency") or (pos[2] if len(pos) > 2 else None))
+    check_dates(checkin, checkout, hotel=True)
     show_links = "--links" in flags
     show_merchants = "--merchants" in flags
     as_json = "--json" in flags
+    note = sys.stderr if as_json else sys.stdout  # with --json, stdout holds the JSON document only
     cache_ttl = 0 if "--no-cache" in flags else 3600
-    workers = int(_flag_val("--workers") or 6)
+    workers = _int(_flag_val("--workers") or 6, "--workers", 1)
 
     has_flex = any(f == "--flex" or f.startswith("--flex=") for f in flags)
-    flex_span = int(_flag_val("--flex", "2") or 2) if has_flex else 0
+    flex_span = _int(_flag_val("--flex", "2") or 2, "--flex", 0) if has_flex else 0
     cities_raw = _flag_val("--cities")
     has_save = any(f == "--save" or f.startswith("--save=") for f in flags)
     save_path = _flag_val("--save", "") or None
@@ -538,7 +577,7 @@ def main(argv):
                    "currency": currency, "adults_requested": int(adults),
                    "adults_applied": False, "results": results}
         if has_save:
-            print(f"[snapshot] {save_snapshot(payload, save_path)}")
+            print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
         if as_json:
             import json
             print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -561,7 +600,7 @@ def main(argv):
                    "currency": currency, "adults_requested": int(adults),
                    "adults_applied": False, "scans": scans}
         if has_save:
-            print(f"[snapshot] {save_snapshot(payload, save_path)}")
+            print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
         if as_json:
             import json
             print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -570,9 +609,10 @@ def main(argv):
         for s in scans:
             tag = "  <-- original" if s["offset_days"] == 0 else ""
             print(f"  {s['checkin']} -> {s['checkout']}  ({s['nights']}nt)  "
-                  f"lowest {currency}{s['lowest']}{tag}")
+                  + (f"lowest {currency}{s['lowest']:.0f}" if s["lowest"] else
+                     f"NOT PRICED: {s['error'] or 'no result, retry'}") + tag)
         best = scans[0] if scans else None
-        if best and best["offset_days"] != 0:
+        if best and best["lowest"] and best["offset_days"] != 0:
             print(f"\nBest window {best['checkin']} -> {best['checkout']}:")
             for h in best["hotels"]:
                 for line in _fmt_hotel(h, best["nights"], currency, show_merchants, show_links):
@@ -587,7 +627,7 @@ def main(argv):
                "adults_applied": False, "merchants_requested": show_merchants,
                "hotels": hotels}
     if has_save:
-        print(f"[snapshot] {save_snapshot(payload, save_path)}")
+        print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
     if as_json:
         import json
         print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -608,4 +648,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(run_cli(main))
