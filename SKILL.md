@@ -82,7 +82,10 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
 4. **Never suggest hidden-city fares with checked bags or on a return ticket.**
 5. **An empty Google result is often a fault, not an empty route.** Never report "no flights" from
    one empty search; the output says FAULT when this happens, and other sources still answer.
-   `scan_legs.py` tells a real empty route from a fault.
+   `scan_legs.py` tells a real empty route from a fault. Exit code 2 means wrong input or a search that
+   did not complete, not "nothing found" (the two watch scripts also use it when they find no price).
+   If `trip_planner.py` prints `TOTAL INCOMPLETE`, name the missing parts and do not quote the figure as
+   the trip price.
 6. **Prices are totals for the whole party** in the configured currency. Rows marked
    `child total est.` (Wego) and hotel prices marked `+tax` (Skiplagged) are estimates: say so.
 7. **Quote a hotel as bookable only when its row is marked ✓** (rooms checked live) or comes
@@ -114,7 +117,7 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
 
 ## Tests (offline, no network)
 ```bash
-cd scripts && python3 test_best_fares.py && python3 test_settings_hotels.py && python3 test_gflink.py && python3 test_error_envelope.py
+cd scripts && python3 test_edge_cases.py && python3 test_best_fares.py && python3 test_settings_hotels.py && python3 test_gflink.py && python3 test_error_envelope.py
 python3 test_hotel_fees.py && python3 hotel_reviews.py --selftest && python3 hotel_watch.py --selftest
 python3 browser.py --selftest && python3 hotel_compare.py --selftest && python3 tripcom_value.py selftest && python3 tripcom_flights.py selftest
 ```

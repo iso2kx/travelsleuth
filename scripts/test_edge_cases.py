@@ -1,0 +1,605 @@
+#!/usr/bin/env python
+"""Offline edge-case tests: wrong input, network faults, odd prices, look-alike names, broken files.
+
+No network, no browser. Run: python3 test_edge_cases.py   -> must end with ALL TESTS PASSED
+Each test covers one way in which a script gave a wrong answer without saying so, or crashed.
+"""
+import contextlib
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from datetime import date, timedelta
+
+TMP = tempfile.mkdtemp()
+os.environ["FTP_SETTINGS"] = os.path.join(TMP, "settings.json")
+os.environ["FTP_NO_SETUP"] = "1"
+os.environ["FTP_MIN_GAP_S"] = "0"
+for _k in ("FTP_CURRENCY", "FTP_COUNTRY", "FTP_SITE", "FTP_ADULTS", "FTP_CHILDREN", "FTP_CDP_URL"):
+    os.environ.pop(_k, None)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _common  # noqa: E402
+
+_common.CACHE_DIR = os.path.join(TMP, "cache")
+IN, OUT = (date.today() + timedelta(days=90)).isoformat(), (date.today() + timedelta(days=93)).isoformat()
+PAST = (date.today() - timedelta(days=30)).isoformat()
+
+
+@contextlib.contextmanager
+def patched(obj, **attrs):
+    old = {k: getattr(obj, k) for k in attrs}
+    for k, v in attrs.items():
+        setattr(obj, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(obj, k, v)
+
+
+def raises(kind, fn, *a, **k):
+    try:
+        r = fn(*a, **k)
+    except kind as e:
+        return str(e)
+    raise AssertionError(f"expected {kind.__name__}, got {r!r}")
+
+
+def run_main(main, argv):
+    """-> (exit code, stdout, stderr)"""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def settings_file(text, encoding="utf-8"):
+    import settings as S
+    S._cache.clear()
+    p = S.path()
+    if text is None:
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        with open(p, "w", encoding=encoding) as f:
+            f.write(text)
+    return S
+
+
+def _offline(*a, **k):
+    raise OSError("offline")
+
+
+# ---------------------------------------------------------------- input
+def test_dates_party_airports():
+    E = _common.InputError
+    assert _common.check_dates(IN, OUT) == 3 and _common.check_dates(IN) is None
+    assert _common.check_dates(IN, IN) == 0  # out and back on one day is a valid flight search
+    for a, b, hotel in ((PAST, None, False), (OUT, IN, False), (OUT, IN, True), (IN, IN, True), (IN, None, True),
+                        ("2027-02-30", None, False), ("2027-3-1", None, False), ("tomorrow", None, False)):
+        raises(E, _common.check_dates, a, b, hotel=hotel)
+    for args in ((0,), (-1,), (2, -1), (1, 0, 3), (2, 0, 0)):
+        raises(E, _common.check_party, *args)
+    _common.check_party(2, 1, 2)
+    assert _common.airports("lhr, LGW") == ["LHR", "LGW"] and _common.airports("TYO") == ["NRT", "HND"]
+    for bad in ("", "LONDON", "L1R", None):
+        raises(E, _common.airports, bad)
+
+
+def test_city_codes_reach_google_and_the_merge():
+    import best_fares as B
+    import flight_prices as F
+    codes = [a[0].name for a in F._airports("LON")]
+    assert "LHR" in codes and "LGW" in codes, codes
+    for c, spec in _common.METRO.items():  # every airport in the table must exist for Google
+        F._airports(spec)
+    row = {"to": "LGW", "stops": 0, "key": ("BA1",), "dur_min": 60, "depart": "10:00", "arrive": "11:00", "plus_days": 0}
+    o = {k: None for k in ("max_stops", "no_self_transfer", "direct_only", "airlines", "depart_after", "depart_before",
+                           "arrive_before", "max_hours")}
+    assert B._keep(row, "LON", o) and B._keep(row, "LHR, LGW", o) and not B._keep(row, "LHR", o)
+
+
+def test_bad_cli_input_is_one_line():
+    """A typo prints one clear line and exits 2: no traceback, no network call."""
+    env = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}
+    cases = [["flight_prices.py", "JFK", "ZZZ", IN], ["best_fares.py", "JFK", "LHR", PAST],
+             ["best_fares.py", "JFK", "LHR", IN, "--currency", "EURO"], ["best_fares.py", "JFK", "LHR", IN, "--adults", "0"],
+             ["best_hotels.py", "Lisbon", OUT, IN], ["best_hotels.py", "Lisbon", IN, OUT, "--near", "35.68"],
+             ["best_hotels.py", "Lisbon", IN, OUT, "--sources", "weggo"], ["scan_legs.py", "JFK-LHR"],
+             ["multicity_prices.py", "JFK:LHR"], ["hotel_fares.py", "Lisbon", IN, OUT, "--merchant"],
+             ["hotel_fares.py", "Lisbon", IN, OUT, "EUR"], ["trip_planner.py", "FRA", f"Lisbon:LIS:{OUT}:{IN}"],
+             ["hotel_verify.py", "Lisbon", IN, OUT, "--rooms", "3", "--adults", "2"],
+             ["hotel_compare.py", "Lisbon", OUT, IN], ["split_tickets.py", "JFK", "LHR", PAST],
+             ["settings.py", "set", "currency", "EURO"]]
+    procs = [(c, subprocess.Popen([sys.executable, "-B", *c], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                  errors="replace")) for c in cases]
+    bad = []
+    for c, p in procs:
+        out, err = p.communicate(timeout=100)
+        if p.returncode != 2 or "Traceback" in err or "error:" not in err:
+            bad.append((c, p.returncode, err[-300:]))
+    assert not bad, bad
+
+
+def test_piped_output_in_a_legacy_code_page():
+    """Windows with Python < 3.15 pipes in cp1252: the arrows and signs that the scripts print must not crash."""
+    code = "import _common; print('\\u26a0\\ufe0f \\u2192 \\U0001f4b0 \\u4e0a\\u6d77')"
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    env["PYTHONUTF8"] = "0"
+    p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0 and "→" in p.stdout.decode("utf-8"), p.stderr[-300:]
+    env["PYTHONIOENCODING"] = "ascii"  # an explicit choice is kept; unprintable characters become "?"
+    p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0 and b"?" in p.stdout, p.stderr[-300:]
+
+
+# ---------------------------------------------------------------- prices
+def test_one_price_parser():
+    import hotel_compare as C
+    import hotel_verify as V
+    import hotels as H
+    cases = {"1.033 €": 1033, "1.033,50 €": 1033.5, "1 033 €": 1033, "1\u202f033 €": 1033, "1'033": 1033,
+             "CHF 1\u2019033.50": 1033.5, "US$1,033.50": 1033.5, "0.500": 0.5, "1,23,456": 123456, "12,5": 12.5,
+             "1.234.567": 1234567, "$607.": 607, "": None, None: None, ",": None, "n/a": None}
+    for parse in (_common.parse_amount, H._num, C._num, V._money):
+        for s, want in cases.items():
+            assert parse(s) == want, (parse.__module__, s, parse(s), want)
+    assert _common.parse_amount("KWD 12.345", "KWD") == 12.345 and _common.parse_amount("12.345", "EUR") == 12345
+
+
+def test_hotel_verify_reads_page_text():
+    import hotel_verify as V
+    tot = lambda p, cur="EUR", **k: [r["total"] for r in V._normalise([{"name": "X", "price": p, **k}], "booking", "Lisbon", 1, cur)]
+    assert tot("€ 1.234") == [1234] and tot("US$8", "USD") == [8] and tot("€ 231.50") == [232] and tot("") == []
+    assert V._score("1,072 reviews") is None and V._score("3 reviews") is None
+    assert V._score("Scored 8,4 | 8,4 | 172 reviews") == 8.4 and V._score("10 | 5 reviews") == 10
+    assert V._review_count("8.4 | 1,072 reviews") == 1072
+    assert V._km("2.5 km from centre") == 2.5 and V._km("800 m from centre") == 0.8 and V._km("0.5 miles from downtown") == 0.8
+    assert V._km("1,2 km") == 1.2 and V._km("1,200 m") == 1.2 and V._km("") is None
+    for u in ("2-Bedroom Apartment", "3-Bed Apartment", "Two-Bedroom Villa"):
+        assert V._room_type(u) == "private", u
+    for u in ("8-Bed Mixed Dormitory", "Bed in 6-Bed Room", "6-Bed Female Room"):
+        assert V._room_type(u) == "dorm", u
+
+
+def test_google_hotels_currencies():
+    import re
+    import hotel_fares as G
+    for text, want in (("PLN 1,345", 1345), ("CZK2,100", 2100), ("HUF 45,000", 45000), ("SAR 310", 310), ("€95.", 95)):
+        m = re.search(G._CUR_RE, text)
+        assert m and G._price(m.group(1)) == want, text
+
+
+def test_google_hotels_total_is_the_whole_stay():
+    """Google puts the price per night first. Card and seller texts copied from live pages, 2026-12-25."""
+    import hotel_fares as G
+    for text, nights, want in (("DEAL €59 €176 total 3 nights with taxes + fees €59 21% less than usual", 3, 176),
+                               ("GREAT DEAL €42 38% less than usual", 3, 126), ("€53 €53 €159 Visit site", 3, 159),
+                               ("GREAT DEAL €84 31% less than usual", 1, 84), ("CZK\xa01,432 CZK\xa04,297 total 3 nights", 3, 4297),
+                               ("€84 usually €120", 3, 252), ("sold out", 3, None)):
+        assert G.stay_total(text, nights) == want, (text, G.stay_total(text, nights))
+    card = "<div class=uaTTDe><h2 class=BgYkof>{}</h2><a href='/travel/x'></a><b>GREAT DEAL</b><i>{}</i><u>38% less than usual</u></div>"
+    rows = G.parse_cards(card.format("Casa Azul", "€42") + card.format("Pod", "€1"), 3, "EUR")
+    assert [(r["name"], r["price"]) for r in rows] == [("Casa Azul", 126)], rows  # not 4238; €1 a night is junk
+
+    class Client:
+        def get(self, url, timeout=0):
+            return type("R", (), {"text": "<div><span>€53</span><span>€53</span><span>€159</span>"
+                                          "<button aria-label='Visit site for Trip.com'></button></div>"})
+    assert G.fetch_offers("/travel/x", client=Client(), nights=3)["offers"] == [{"merchant": "Trip.com", "price": 159}]
+
+
+# ---------------------------------------------------------------- settings
+def test_settings_file_faults():
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert settings_file('{"currency": "EUR"}', "utf-8-sig").load()["currency"] == "EUR"  # saved by Notepad
+        assert err.getvalue() == ""
+        for text in ('{"currency": "EUR",}', '["EUR"]'):  # broken: say so, never overwrite it
+            S = settings_file(text)
+            assert S.load()["currency"] == "USD" and "WARNING" in err.getvalue()
+            raises(_common.InputError, S._main, ["set", "country", "DE"])
+            assert open(S.path(), encoding="utf-8").read() == text
+            err.truncate(0)
+        s = settings_file('{"currency": 5, "adults": -3, "country": "DE", "sources": {"wego": false}}').load()
+        assert (s["currency"], s["adults"], s["country"], s["sources"]["wego"]) == ("USD", 1, "DE", False), s
+        assert "currency" in err.getvalue() and "adults" in err.getvalue()
+        os.environ["FTP_CURRENCY"] = ""  # empty = not set
+        try:
+            assert settings_file('{"currency": "EUR"}').load()["currency"] == "EUR"
+        finally:
+            del os.environ["FTP_CURRENCY"]
+    S = settings_file(None)
+    for k, v in (("direct_only", "ture"), ("sources.weggo", "no"), ("adults", "0"), ("min_review", "nan"), ("currency", "EURO")):
+        raises(ValueError, S._main, ["set", k, v])
+    raises(ValueError, S.cur, "EURO")  # never price in another currency without a word
+    settings_file(None)
+
+
+# ---------------------------------------------------------------- flights
+def test_agency_is_never_an_airline():
+    from sellers import first_party, seller_info
+    names = ["Thai AirAsia", "Air France", "Singapore Airlines", "Bangkok Airways", "China Eastern", "Kiwi Airlines", "flydubai"]
+    for code in ("12go.asia", "air.com", "flights.asia", "singapore.travel", "kiwi.com", "china.com", "fly.com", "bangkok.com"):
+        assert not first_party(seller_info(code, airline_names=names)), code
+    for code, name in (("lufthansa.com", "Lufthansa"), ("worldwide.easyjet.com", "easyJet"), ("norwegian.com", "Norwegian Air Shuttle"),
+                       ("bangkokair.com", "Bangkok Airways"), ("ita-airways.com", "ITA Airways"), ("batikair.com.my", "Batik Air Malaysia"),
+                       ("flydubai.com", "flydubai")):
+        assert first_party(seller_info(code, airline_names=[name])), code
+
+
+def test_offline_is_not_an_empty_route():
+    import fare_watch as W
+    import flight_prices as F
+    import gf_page
+    import scan_legs as L
+
+    class Dead:
+        def search(self, *a, **k):
+            raise OSError("offline")
+    err = _common.SearchBackendError
+    with patched(F, SearchFlights=Dead, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None), \
+            patched(gf_page, read_page=_offline):
+        assert "NOT an empty route" in raises(err, F.fares, "JFK", "LHR", IN, cache_ttl=0)
+        raises(err, F.fares_flex, "JFK", "LHR", IN, flex=1, cache_ttl=0)
+        assert W.check("JFK", "LHR", IN)["status"] == "fault"
+        code, out, _ = run_main(L._main, [f"[('JFK','LHR','{IN}')]"])
+        assert code == 2 and "EMPTY" not in out.split("\n")[0] and "UNKNOWN" in out, out
+
+    class Empty:
+        def search(self, *a, **k):
+            return None
+    with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None):
+        assert F.fares("JFK", "LHR", IN, cache_ttl=0) == []  # Google answered: really empty
+
+
+def test_flex_keeps_the_good_days():
+    import flight_prices as F
+
+    def fares(dep, arr, d, **k):
+        if d == IN:
+            raise _common.SearchBackendError(13, 94)
+        return [{"price": 100.0}]
+    with patched(F, fares=fares):
+        assert len(F.fares_flex("JFK", "LHR", IN, flex=1)) == 2 and F.fares_flex.failed == [IN]
+
+
+def _row(key, total, **kw):
+    return {"key": tuple(key), "total": total, "stops": len(key) - 1, "depart": "10:00", "arrive": "18:00", "plus_days": 0,
+            "dur_min": 480, "to": "LHR", "airline": "X", "self_transfer": False, "book_url": "u", **kw}
+
+
+def test_no_self_transfer_hides_the_probable_ones():
+    import best_fares as B
+    air = {"kind": "airline", "code": "ba.com"}
+    rows = [_row(["BA1", "QR2"], 100.0, seller_info=air, direct=True), _row(["BA3"], 300.0, seller_info=air, direct=True)]
+    with patched(B, _google=lambda *a: [], _wego=lambda *a: rows):
+        assert B.best_fares("JFK", "LHR", IN, currency="USD")["rows"][0]["maybe_self_transfer"]
+        r = B.best_fares("JFK", "LHR", IN, currency="USD", no_self_transfer=True)
+        assert [m["key"] for m in r["rows"]] == [("BA3",)], r["rows"]
+
+
+def test_json_output_is_only_json():
+    import best_fares as B
+    import hotel_fares as G
+    with patched(B, _google=lambda *a: [_row(["BA3"], 300.0)], _wego=lambda *a: [],
+                 cheapest_days=lambda *a, **k: [(IN, None, 300.0, "google")]):
+        code, out, _ = run_main(B._main, ["JFK", "LHR", IN, "--flex", "1", "--json"])
+        d = json.loads(out)
+        assert code == 0 and d["flex_days"][0]["price"] == 300.0
+    with patched(G, run=lambda *a, **k: (3, None, [])):
+        code, out, err = run_main(G.main, ["Lisbon", IN, OUT, "--json", "--save=" + os.path.join(TMP, "s.jsonl")])
+        assert code == 0 and json.loads(out)["hotels"] == [] and "snapshot" in err
+
+
+def test_fare_watch_compares_like_with_like():
+    import fare_watch as W
+    os.makedirs(os.path.join(TMP, "w"), exist_ok=True)
+    old = os.getcwd()
+    os.chdir(os.path.join(TMP, "w"))
+    try:
+        def go(price, *flags):
+            with patched(W, fares=lambda *a, **k: [{"price": price, "flight_numbers": ["BA1"], "source": "rpc"}]):
+                return run_main(W._main, ["JFK", "LHR", IN, "--file", "h.jsonl", *flags])[0]  # a bare file name
+        assert go(280.0, "--currency", "USD") == 0
+        assert go(250.0, "--currency", "EUR") == 0          # another currency: no "new low"
+        assert go(200.0, "--currency", "USD", "--adults", "2") == 0  # another party
+        assert go(270.0, "--currency", "USD", "--nonstop") == 0      # another filter
+        with open("h.jsonl", "a", encoding="utf-8") as f:
+            f.write('{"ts": "x"}\n[1]\n{broken\n')          # damaged lines are skipped
+        assert go(260.0, "--currency", "USD") == 3          # a real new low
+    finally:
+        os.chdir(old)
+
+
+def test_sources_wrap_network_faults():
+    import _mcp
+    import skiplagged as K
+    import urllib.request
+    with patched(urllib.request, urlopen=_offline):
+        raises(_mcp.McpError, _mcp.McpClient("https://x.invalid/mcp").call, "t", {})
+        raises(K.SkiplaggedError, K._post, {})
+    raises(_mcp.McpError, _mcp.parse_rpc, "<html>502</html>", "x")
+    body = 'data: {"method": "notifications/progress"}\n\ndata: {"id": 1, "result": {"a": 1}}\n'
+    assert _mcp.parse_rpc(body, "x")["result"] == {"a": 1}  # a progress message comes first
+
+
+def test_discover_names_what_it_could_not_check():
+    import discover as D
+
+    def fares(o, c, *a, **k):
+        if c == "CDG":
+            raise _common.SearchBackendError(13, 94)
+        return [{"price": 100.0, "airlines": "X", "stops": 0, "dur_min": 60, "depart": "10:00", "arrive": "11:00"}]
+    with patched(D, fares=fares):
+        rows = D.discover("JFK", IN, dests=["LHR", "CDG"])
+    assert len(rows) == 1 and list(D.discover.failed) == ["CDG"], (rows, D.discover.failed)
+
+
+def test_trip_total_is_never_silently_short():
+    import trip_planner as T
+
+    def fares(dep, arr, d, **k):
+        assert k["adults"] == 2
+        if dep == "LIS":
+            raise _common.SearchBackendError(13, 94)
+        return [{"price": 100.0, "stops": 0, "dur_min": 60, "depart": "10:00", "arrive": "11:00", "airlines": "X"}]
+    with patched(T, fares=fares, hotel_run=lambda *a, **k: (3, 300.0, [{"name": "H"}])):
+        r = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=2)
+        assert r["grand_total"] is None and r["priced_so_far"] == 400 and r["missing"] == [f"flight LIS→FRA {OUT}"], r
+        code, out, _ = run_main(T._main, ["FRA", f"Lisbon:LIS:{IN}:{OUT}", "--adults", "2", "--currency", "EUR"])
+        assert code == 2 and "INCOMPLETE" in out and "GRAND TOTAL" not in out, out
+
+
+# ---------------------------------------------------------------- hotels
+def test_party_split_over_rooms():
+    import hotels as H
+    sent = {}
+
+    class C:
+        def call(self, tool, args):
+            sent.setdefault("rooms", args.get("rooms"))
+            return {"status": "complete", "searchId": "s", "hotels": []}
+    with patched(H, _client=lambda *a, **k: C()):
+        H.wego_hotels("LIS", IN, OUT, adults=5, rooms=3)
+        assert [r["adultsCount"] for r in sent["rooms"]] == [2, 2, 1], sent
+        raises(_common.InputError, H.wego_hotels, "LIS", IN, OUT, adults=1, rooms=3)
+        raises(_common.InputError, H.trivago_hotels, "Lisbon", IN, OUT, children=2, children_ages=[5])
+    raises(_common.InputError, H.nights_between, OUT, IN)
+
+
+def test_currencies_are_never_relabelled():
+    import hotel_compare as C
+    import hotels as H
+    import skiplagged as K
+    from _mcp import McpError
+    with patched(H, _sk_tool=lambda *a: "t"), \
+            patched(K, _call=lambda *a, **k: {"rooms": [{"title": "R", "totalPriceInDollars": 100}], "pricing": {}}):
+        raises(McpError, H.sk_hotel_rooms, 1, IN, OUT, currency="EUR")  # no rate: 100 USD is not 100 EUR
+        assert H.sk_hotel_rooms(1, IN, OUT, currency="USD")["rooms"][0]["total"] == 100
+    usd = [{"accommodation_name": "A", "deals": [{"price_per_stay": "$300", "currency": "USD"}]}]
+    both = [{"accommodation_name": "A", "deals": [{"price_per_stay": "$90", "currency": "USD"},
+                                                  {"price_per_stay": "280€", "currency": "EUR"}]}]
+    raises(McpError, C.parse_trivago, usd, "EUR")
+    assert C.parse_trivago(both, "EUR")[0]["stay"] == 280
+    text = {"accommodations": json.dumps(both)}  # Trivago sends the list as a JSON string, too
+    with patched(H, _tv_call=lambda *a: text):
+        assert H.trivago_hotels("Lisbon", IN, OUT, currency="EUR")[0]["total"] == 280
+
+
+def test_best_hotels_filters_after_the_live_check():
+    import best_hotels as B
+    import hotels as H
+    row = {"source": "skiplagged", "name": "Casa Azul", "total": 270.0, "per_night": 90.0, "tax_note": "excl. tax", "id": 7,
+           "lat": None, "lon": None, "score": None, "book_url": "u"}
+    with patched(H, sk_hotels=lambda *a, **k: [dict(row)],
+                 sk_hotel_rooms=lambda *a, **k: {"score": 9.0, "reviews": 5, "rooms": [
+                     {"room": "Double Room", "total": 330.0, "sleeps": 2, "refundable": True, "book_url": "b"}]}):
+        r = B.best_hotels("Lisbon", IN, OUT, adults=2, currency="EUR", max_night=100, sources=["skiplagged"])
+        assert r["rows"] == [] and r["confirmed"] == 0, r["rows"]  # 90 before tax is 110 with tax
+        r = B.best_hotels("Lisbon", IN, OUT, adults=2, currency="EUR", max_night=120, sources=["skiplagged"])
+        assert r["rows"][0]["best"] == 330.0
+    with patched(H, sk_hotels=_offline):
+        code, out, _ = run_main(B._main, ["Lisbon", IN, OUT, "--sources", "skiplagged"])
+        assert code == 2 and "does NOT mean" in out, out
+    assert B.same_hotel({"name": "Hôtel Le Méridien Étoile"}, {"name": "Hotel Le Meridien Etoile"})
+    assert B.same_hotel({"name": "上海和平饭店"}, {"name": "上海和平饭店"})
+
+
+def test_same_hotel_across_sites():
+    import hotel_verify as V
+    key = V._norm_name
+    for a, b, c in (("Holiday Inn Lisbon", "Holiday Inn Express Lisbon", "Lisbon"), ("Hilton London", "Hilton London Airport", "London"),
+                    ("Star Hotel", "Star Hostel", "Lisbon"), ("和平饭店", "锦江饭店", "上海")):
+        assert key(a, c) != key(b, c), (a, b)
+    assert key("Hôtel Méridien", "Paris") == key("Hotel Meridien", "Paris")
+    assert key("Lisbon Airport Star Inn", "Lisbon") == key("Star Inn Lisbon Airport", "Lisbon")
+
+    def row(m, total, **k):
+        return V._normalise([{"name": "Casa Azul", "price": str(total), **k}], m, "Lisbon", 1, "EUR")[0]
+    g = V._group_offers([row("booking", 100), row("booking", 110), row("agoda", 150)])[0]
+    assert g["beats_next_by"] == 50  # the next SITE, not the next room of the same site
+    g = V._group_offers([row("booking", 100, taxes="+ € 24 taxes and charges"), row("agoda", 120)])[0]
+    assert g["merchant"] == "agoda" and g["beats_next_by"] == 4
+    far = [row("agoda", 100, _lat=38.71, _lon=-9.14), row("tripcom", 120, _lat=38.76, _lon=-9.10)]
+    assert len(V._group_offers(far)) == 2  # one name, 6 km apart
+
+
+def test_verify_filters_every_site():
+    """--stars and --free-cancel hold on every site; a hostel is caught by its property type."""
+    import hotel_verify as V
+
+    def rows(m, *hs):
+        return V._normalise([{"name": n, "price": "100", "star": s, "cancel": c, "_property_type": t} for n, s, c, t in hs],
+                            m, "Lisbon", 3, "EUR")
+    data = {"booking": rows("booking", ("B4", "4", True, None), ("B?", "", True, None)),
+            "agoda": rows("agoda", ("A2", "2", True, None), ("A4", "4", False, None), ("A?", "", True, "Hostel"))}
+
+    class Resp:
+        def read(self):
+            return b'{"Browser": "Chrome"}'
+
+    def names(**k):
+        with patched(V, _scrape_merchant=lambda m, *a, **kw: (data[m], None, ""), _port=lambda p: 1), \
+                patched(V.urllib.request, urlopen=lambda *a, **kw: Resp()):
+            return {h["name"] for h in V.verify("Lisbon", IN, OUT, "EUR", adults=2, cache_ttl=0,
+                                                merchants=("booking", "agoda"), **k)["hotels"]}
+    assert names() == {"B4", "B?", "A2", "A4", "A?"}
+    assert names(stars=[4]) == {"B4", "B?", "A4"}  # Booking filters by class itself
+    assert names(free_cancel=True) == {"B4", "B?", "A2", "A?"}
+    assert "A?" not in names(private_only=True)
+    raises(_common.InputError, V._build_nflt, amenities=["wfi"])
+
+
+def test_checkin_window():
+    import hotel_verify as V
+    for window, land, want in (("Until 22:00", "23:30", "LOCKOUT"), ("Until 22:00", "18:00", "OK"), ("From 00:00 to 24:00", "02:00", "OK"),
+                               ("From 00:00 to 23:59", "23:30", "OK"), ("From 15:00", "23:30", "OK"), ("From 15:00 to 00:00", "23:30", "LOCKOUT"),
+                               ("From 14:00 to 22:00", "20:00", "OK"), ("", "20:00", "?")):
+        assert V._lockout(window, land) == want, (window, land, V._lockout(window, land))
+
+
+def test_geocoder():
+    import hotel_verify as V
+    assert V._geocode("38.7139, -9.1394") == (38.7139, -9.1394)
+    with patched(V.time, sleep=lambda s: None):
+        with patched(V, _http_json=_offline):
+            assert V._geocode("Rossio, Lisbon") is None
+        with patched(V, _http_json=lambda *a, **k: [{"lat": "38.7", "lon": "-9.1"}]):
+            assert V._geocode("Rossio, Lisbon") == (38.7, -9.1)  # one network error is not remembered
+
+
+def _frame(data, first):
+    return bytes([first, 126]) + len(data).to_bytes(2, "big") + data
+
+
+def test_browser_socket():
+    import hotel_verify as V
+
+    def answer(*chunks):
+        a, b = socket.socketpair()
+        a.settimeout(5)
+
+        def feed():
+            with contextlib.suppress(OSError):  # the reader can finish and close first
+                for c in chunks:
+                    b.sendall(c)
+                    time.sleep(0.02)
+                b.shutdown(socket.SHUT_WR)
+        threading.Thread(target=feed, daemon=True).start()
+        try:
+            return V._mk(a)("X")
+        finally:
+            a.close()
+            b.close()
+    msg = json.dumps({"id": 1, "result": "x" * 300}).encode()
+    whole = _frame(msg, 0x81)
+    assert answer(whole[:1], whole[1:3], whole[3:50], whole[50:])["result"] == "x" * 300      # split anywhere
+    assert answer(_frame(msg[:90], 0x01), b"\x89\x00", _frame(msg[90:], 0x80))["id"] == 1      # fragments, ping between
+    raises(ConnectionError, answer, whole[:40])                                              # the tab died
+
+
+def test_browser_address():
+    import browser as B
+    with patched(B, _version=lambda *a, **k: {"Browser": "x"}):
+        for url, want in (("9222", 9222), ("http://localhost:9333/", 9333)):
+            os.environ["FTP_CDP_URL"] = url
+            assert B.port(quiet=True) == want
+        for url in ("http://other-pc:9222", "localhost"):
+            os.environ["FTP_CDP_URL"] = url
+            raises(B.NoBrowser, B.port, quiet=True)
+        del os.environ["FTP_CDP_URL"]
+
+    def hang(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, 1)
+    with patched(B.shutil, which=lambda n: "agent-browser"), patched(B.subprocess, run=hang):
+        assert B._agent_browser() is None  # find() goes on to the next browser
+
+
+def test_google_hotels_retries_and_never_caches_nothing():
+    import hotel_fares as G
+    calls = []
+
+    class Page:
+        text = "<html></html>"
+
+    def empty(*a):
+        calls.append(1)
+        return Page()
+    with patched(G, fetch=empty, backoff=lambda *a: None, throttle=lambda *a, **k: None) if hasattr(G, "backoff") else \
+            patched(_common, backoff=lambda *a: None):
+        for _ in range(2):
+            assert G.run("Lisbon", IN, OUT, currency="EUR", tries=1) == (3, None, [])
+        assert len(calls) == 2, "an empty page must be asked again, not served from the cache"
+        with patched(G, fetch=_offline):
+            raises(RuntimeError, G.run, "Porto", IN, OUT, currency="EUR", tries=2)
+            r = G.run_flex("Porto", IN, OUT, span=1, currency="EUR", tries=1)
+            assert len(r) == 3 and all(s["error"] and s["lowest"] is None for s in r)
+
+
+def test_names_in_other_scripts():
+    import hotel_compare as C
+    import hotel_watch as W
+    long = "東京ステーションホテル丸の内駅前別館プレミアムスイートレジデンス新館アネックス"
+    s = C._short(long * 2, 40)
+    assert len(s) == 40 and s.startswith("東京") and C._short("Hotel  A", 40) == "Hotel A"
+    assert W.pick_hotel("Hotel Sao Jose", ["Hotel São José", "Hotel Porto"]) == 0
+    code, out, err = 0, "", ""
+    try:
+        code, out, err = run_main(W._main, ["Hotel X", "Lisbon", IN, OUT, "--paid", "nan", "--currency", "EUR", "--adults", "2"])
+    except SystemExit as e:
+        code = e.code
+    assert code == 2 and "FAULT" not in out, (code, out)  # refused before any check: it could never alert
+
+
+def test_nights_when_the_clocks_change():
+    """Three nights over the weekend that loses an hour are three nights (it was 71 h // 24 = 2)."""
+    y = date.today().year + 1
+    sunday = [d for d in (date(y, 3, k) for k in range(1, 15)) if d.weekday() == 6][1]  # US rule: 2nd Sunday
+    code = ("import hotel_verify as V, tripcom_value as T\n"
+            "T.resolve_poi = lambda k: ('1', 0.0, 0.0, 'P')\n"
+            "V._tripcom_scrape = lambda *a, **k: (print('NIGHTS', a[7]), ([], None, ''))[1]\n"
+            f"T.area('Boston', 'x', '{sunday - timedelta(days=1)}', '{sunday + timedelta(days=2)}', 5, 1)")
+    p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env={**os.environ, "TZ": "EST5EDT"},
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert "NIGHTS 3" in p.stdout, (p.stdout, p.stderr[-300:])
+
+
+def test_cache_survives_damage():
+    _common.cache_set(("k",), [1])
+    assert _common.cache_get(("k",)) == [1]
+    p = _common._key_path(("k",))
+    for text in ("[]", "{", '{"ts": "x", "val": 1}', '{"ts": 9999999999, "val": 1}'):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        assert _common.cache_get(("k",)) is None, text
+
+
+def main():
+    tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+            print(f"ok   {t.__name__}")
+        except Exception:
+            failed += 1
+            print(f"FAIL {t.__name__}")
+            traceback.print_exc()
+    if failed:
+        print(f"{failed} TEST(S) FAILED")
+        return 1
+    print("ALL TESTS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

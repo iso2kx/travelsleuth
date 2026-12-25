@@ -14,8 +14,9 @@ It installs as the `free-travel-pricing` skill.
 
 `hotel_verify.py` opens each site in a browser, reads the live room prices for your dates, and
 matches the same property across the sites. One line per hotel, with the other sites below it
-(`↳`). Filters for private rooms, guest score, stars, distance and free cancellation apply to
-every site.
+(`↳`). Filters for private rooms (`--private`), guest score (`--min-score`), stars (`--stars`),
+distance (`--max-km`) and free cancellation (`--free-cancel`) apply to every site.
+`--amenities` applies to Booking.com only.
 
 - **Fees made visible.** Trip.com lists each fee, such as a resort fee or a city tax, and the part
   that you pay at the hotel. The tool adds it to the Trip.com price. Agoda includes fees in its
@@ -40,6 +41,10 @@ same USD 153 fee.
 Correction: before 18 Dec 2026 the tool showed Trip.com prices without the fees paid at the
 hotel (this README showed EUR 135 and EUR 207 above), and Agoda prices ignored `--adults` and
 `--rooms`. Update to get the fixed version.
+
+Correction: before 25 Dec 2026 `hotel_fares.py` and `trip_planner.py` printed Google's price per
+night as the total for the stay, so a 3-night hotel looked three times cheaper than it was. Update
+to get the fixed version. Old `--save` snapshots contain the wrong totals.
 
 `best_hotels.py` does a similar merge without a browser, from Wego, Skiplagged and Trivago, with
 whole-stay prices including tax.
@@ -285,7 +290,14 @@ python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17
 ```
 
 Use `--help` on any script to see all options. Most scripts accept `--json` for machine-readable
-output.
+output: then stdout holds the JSON only, and messages go to stderr.
+
+City codes such as `LON`, `NYC`, `PAR` or `TYO` search all airports of the city.
+
+Exit code 2 means that the input was wrong or that a search did not complete, not that there are no
+flights or hotels. (`fare_watch.py` and `hotel_watch.py` also return 2 when they find no price.)
+When `trip_planner.py` cannot price a flight or a hotel, it prints `TOTAL INCOMPLETE` with the
+missing parts, and exits with 2.
 
 ## What the flags mean
 
@@ -316,7 +328,8 @@ by default. If an airline's own site is hidden, add its domain to `airline_direc
   on the booking page before you pay.
 - **Hotel matching uses the property name.** Two sites can name the same hotel differently. Then
   the tool shows two lines, and the `↳` comparison is missing for that hotel. A hotel on one
-  site only is not cross-checked, and the output says so.
+  site only is not cross-checked, and the output says so. Words that tell two hotels apart, such as
+  "Express", "Airport" or "Hostel", must match.
 - **`hotel_compare.py` shows one photo for each hotel.** The hotel or the site selects the photo.
   It is usually the best room, not the cheapest room. Use the photo to reject a hotel, not to
   prove that a room is good. Hotelist allows 50 hotel lookups per day.
@@ -378,6 +391,7 @@ The tests run offline. They do not call any live source.
 
 ```bash
 cd scripts
+python3 test_edge_cases.py
 python3 test_best_fares.py
 python3 test_settings_hotels.py
 python3 test_gflink.py
