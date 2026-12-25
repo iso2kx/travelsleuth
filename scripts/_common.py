@@ -5,6 +5,9 @@ Provides:
   - PYTHONPATH defence (drop foreign venv paths that shadow this interpreter's packages)
   - a tiny on-disk cache (cache_get / cache_set) keyed by an arbitrary tuple, with TTL
   - currency helpers (normalize_currency, fx_note) so multi-source output never mixes currencies
+  - input checks (InputError, check_dates, check_party, airports) and run_cli(), so a typo or a
+    network failure prints one clear line and exits 2 instead of a traceback
+  - parse_amount(): the ONE price-text parser ("1.033,50 €", "1'033", "US$1,033.50")
 """
 import os
 import sys
@@ -13,7 +16,154 @@ import time
 import random
 import hashlib
 import tempfile
+import threading
 import re
+import unicodedata
+from datetime import date, timedelta
+
+
+# ---- output encoding --------------------------------------------------------
+def utf8_stdio():
+    """Make stdout/stderr able to print what the scripts print (arrows, currency signs, hotel names).
+
+    On Windows with Python < 3.15, output that is piped or redirected uses the ANSI code page
+    (cp1252), and the first "⚠️" or "→" raised UnicodeEncodeError: an AI agent, which always reads
+    through a pipe, got a traceback instead of prices. PYTHONIOENCODING, when set, is respected."""
+    for s in (sys.stdout, sys.stderr):
+        try:
+            if (s.encoding or "").lower().replace("-", "") == "utf8":
+                continue
+            if os.environ.get("PYTHONIOENCODING"):
+                s.reconfigure(errors="replace")
+            else:
+                s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):  # replaced stream (tests, notebooks) or closed
+            pass
+
+
+utf8_stdio()
+
+
+# ---- input checks -----------------------------------------------------------
+class InputError(ValueError):
+    """The user's input is wrong (bad date, unknown code...). run_cli() prints it without a traceback."""
+
+
+def _today():
+    return date.today()
+
+
+def _date(s, what):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(s or "")):
+        raise InputError(f"{what} must be YYYY-MM-DD, got {s!r}")
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        raise InputError(f"{what} {s!r} is not a real calendar date") from None
+
+
+def check_dates(start, end=None, *, hotel=False):
+    """Validate a departure/return or a check-in/check-out pair. Raises InputError; returns nights or None.
+
+    One day of slack on "in the past": it can still be yesterday at the place the trip starts."""
+    a, b = ("check-in", "check-out") if hotel else ("departure date", "return date")
+    d0 = _date(start, a)
+    if d0 < _today() - timedelta(days=1):
+        raise InputError(f"{a} {start} is in the past")
+    if end is None and not hotel:
+        return None
+    d1 = _date(end, b)
+    if d1 < d0 or (hotel and d1 == d0):
+        raise InputError(f"{b} {end} must be after {a} {start}")
+    return (d1 - d0).days
+
+
+def check_party(adults, children=0, rooms=None):
+    """At least 1 adult, no negative children, and an adult for every room."""
+    if adults is None or adults < 1:
+        raise InputError(f"adults must be 1 or more, got {adults}")
+    if children is not None and children < 0:
+        raise InputError(f"children must be 0 or more, got {children}")
+    if rooms is not None and not 1 <= rooms <= adults:
+        raise InputError(f"rooms must be between 1 and the number of adults ({adults}), got {rooms}")
+
+
+# City codes that travellers type but that are not airports. Google (fli) rejects them, and "SAO" is a
+# small airfield in fli's list, so they are expanded to the city's airports.
+METRO = {
+    "LON": "LHR,LGW,STN,LTN,LCY,SEN", "NYC": "JFK,EWR,LGA", "PAR": "CDG,ORY,BVA", "TYO": "NRT,HND",
+    "OSA": "KIX,ITM,UKB", "MIL": "MXP,LIN,BGY", "ROM": "FCO,CIA", "CHI": "ORD,MDW", "WAS": "IAD,DCA,BWI",
+    "SEL": "ICN,GMP", "BJS": "PEK,PKX", "STO": "ARN,BMA,NYO", "BUE": "EZE,AEP", "RIO": "GIG,SDU",
+    "SAO": "GRU,CGH,VCP", "YTO": "YYZ,YTZ", "YMQ": "YUL", "JKT": "CGK,HLP", "MOW": "SVO,DME,VKO",
+    "TCI": "TFN,TFS", "REK": "KEF,RKV",
+}
+
+
+def airports(spec):
+    """'lhr, LGW' -> ['LHR', 'LGW']; 'LON' -> London's airports. Raises InputError on a malformed code."""
+    out = []
+    for c in str(spec or "").upper().split(","):
+        c = c.strip()
+        if not c:
+            continue
+        if not re.fullmatch(r"[A-Z]{3}", c):
+            raise InputError(f"airport codes have 3 letters (e.g. LHR), got {c!r}")
+        out += [x for x in METRO.get(c, c).split(",") if x not in out]
+    if not out:
+        raise InputError("an airport code is required (e.g. LHR)")
+    return out
+
+
+def run_cli(main, argv=None):
+    """Run a script's main(argv). Wrong input, a network failure or a source error prints one line on
+    stderr and exits 2. Anything else is a bug and keeps its traceback."""
+    try:
+        return main(sys.argv[1:] if argv is None else argv)
+    except InputError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:  # `script | head`: the reader left
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError, AttributeError):
+            pass
+        return 1
+    except (OSError, RuntimeError) as e:  # URLError, timeouts, McpError, SkiplaggedError, NoBrowser...
+        print(f"FAILED: {type(e).__name__}: {e}"[:600], file=sys.stderr)
+        return 2
+
+
+# ---- text helpers -----------------------------------------------------------
+def fold(s):
+    """Lower case without accents ('Hôtel Méridien' -> 'hotel meridien')."""
+    s = unicodedata.normalize("NFKD", s or "")
+    return "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
+
+
+_THREE_DECIMALS = {"KWD", "BHD", "OMR", "JOD", "TND", "LYD", "IQD"}
+
+
+def parse_amount(s, currency=None):
+    """Price text -> float, for '1,033', '1,033.50', European '1.033' / '1.033,50', Swiss "1'033" and
+    '2 345 kr'. None when there is no number. `currency` matters only for currencies with three
+    decimals: '12.345' is 12.345 in KWD and 12345 elsewhere."""
+    m = re.search(r"\d[\d.,'\u2019\s\u00a0\u202f]*", str(s or ""))
+    if not m:
+        return None
+    t = re.sub(r"['\u2019\s\u00a0\u202f]", "", m.group(0)).rstrip(".,")
+    if "," in t and "." in t:  # the later separator is the decimal one
+        t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
+    elif "," in t:
+        t = t.replace(",", ".") if re.fullmatch(r"\d+,\d{1,2}", t) else t.replace(",", "")
+    elif t.count(".") > 1 or (re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", t)
+                              and (currency or "").upper() not in _THREE_DECIMALS):
+        t = t.replace(".", "")  # 1.033 = one thousand thirty-three
+    try:
+        return float(t)
+    except ValueError:
+        return None
 
 
 # ---- rate-limit hardening ---------------------------------------------------
@@ -25,8 +175,12 @@ import re
 #   2. backoff()   — jittered exponential sleep for the retry loop, so N parallel
 #      workers don't retry in lockstep (thundering herd) and re-trip the limiter.
 
-_MIN_GAP_S = float(os.environ.get("FTP_MIN_GAP_S", "3.5"))  # min seconds between live hits
-_last_hit = [0.0]  # mutable cell: monotonic timestamp of the last live API call
+try:
+    _MIN_GAP_S = max(0.0, float(os.environ.get("FTP_MIN_GAP_S") or 3.5))  # min seconds between live hits
+except ValueError:
+    _MIN_GAP_S = 3.5
+_last_hit = [float("-inf")]  # mutable cell: monotonic timestamp of the last live API call
+_throttle_lock = threading.Lock()
 
 
 def throttle(min_gap=None):
@@ -34,11 +188,11 @@ def throttle(min_gap=None):
     hit (process-wide). Call immediately BEFORE a live fetch, not on cache hits.
     Override the gap globally via the FTP_MIN_GAP_S env var."""
     gap = _MIN_GAP_S if min_gap is None else float(min_gap)
-    now = time.monotonic()
-    wait = gap - (now - _last_hit[0])
-    if wait > 0:
-        time.sleep(wait)
-    _last_hit[0] = time.monotonic()
+    with _throttle_lock:  # parallel callers queue up instead of firing together
+        wait = gap - (time.monotonic() - _last_hit[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_hit[0] = time.monotonic()
 
 
 def backoff(attempt, *, base=4.0, cap=30.0, jitter=0.4):
@@ -120,6 +274,16 @@ class SearchBackendError(RuntimeError):
             "Google returned gRPC %s (%s) behind HTTP 200 [%d bytes] — "
             "transient backend error, NOT an empty route."
             % (code, self.name, body_len))
+
+
+class SearchUnavailable(SearchBackendError):
+    """The search did not complete (offline, HTTP error, unreadable answer). Like its parent, it means
+    "unknown", never "this route has no flights"."""
+
+    def __init__(self, exc):
+        self.code, self.name, self.retryable = "none", type(exc).__name__, True
+        RuntimeError.__init__(self, f"Google search did not complete ({type(exc).__name__}: {str(exc)[:160]}). "
+                                    "NOT an empty route.")
 
 
 def _wrb_error_code(body):
@@ -242,9 +406,9 @@ def cache_get(key, ttl=DEFAULT_TTL):
     try:
         with open(path, "r", encoding="utf-8") as f:
             blob = json.load(f)
-        if time.time() - blob["ts"] <= ttl:
+        if 0 <= time.time() - blob["ts"] <= ttl:  # a timestamp in the future: the clock was changed
             return blob["val"]
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
 
@@ -253,8 +417,11 @@ def cache_set(key, val):
     """Store `val` under `key`. Best-effort; failures are silent."""
     try:
         os.makedirs(CACHE_DIR, exist_ok=True)
-        with open(_key_path(key), "w", encoding="utf-8") as f:
+        path = _key_path(key)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"ts": time.time(), "val": val}, f, ensure_ascii=False, default=str)
+        os.replace(tmp, path)  # two runs at once never leave a half-written file
     except OSError:
         pass
 
@@ -294,17 +461,20 @@ def airline_name(airline):
 
 def normalize_currency(code, default=None):
     """Uppercase + validate a 3-letter currency code. Empty -> the default, else the user's
-    settings currency (settings.py), else USD."""
+    settings currency (settings.py), else USD. A malformed code raises InputError: silently pricing
+    '--currency EURO' in USD would be a wrong answer."""
     if not code:
         if default:
             return default
         try:
             import settings as _s
             return _s.get("currency") or "USD"
-        except Exception:
+        except ImportError:
             return "USD"
-    code = code.strip().upper()
-    return code if len(code) == 3 and code.isalpha() else (default or normalize_currency(None))
+    c = str(code).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", c):
+        raise InputError(f"currency must be a 3-letter code (e.g. EUR), got {code!r}")
+    return c
 
 
 def fx_note(currency):

@@ -4,7 +4,9 @@ Stdlib only. One McpClient per server; it does initialize once, keeps the
 Mcp-Session-Id if the server issues one, and paces calls (min_gap seconds).
 Skiplagged has its own client in skiplagged.py (stateless server, older code).
 """
+import http.client
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,15 +19,36 @@ class McpError(RuntimeError):
     """The server refused the call (HTTP error, JSON-RPC error or isError)."""
 
 
+def parse_rpc(body, who):
+    """JSON-RPC reply from a Streamable-HTTP body: plain JSON, or SSE "data:" lines, where progress
+    notifications can come before the message that holds the result. Raises McpError on non-JSON (an
+    HTML error page, for example); an empty body gives {}."""
+    chunks = [l[5:] for l in body.splitlines() if l.startswith("data:")] or ([body] if body.strip() else [])
+    msgs = []
+    for c in chunks:
+        try:
+            m = json.loads(c)
+        except ValueError:
+            continue
+        if isinstance(m, dict):
+            msgs.append(m)
+    if chunks and not msgs:
+        raise McpError(f"{who} did not answer with JSON: {body.strip()[:80]!r}")
+    return next((m for m in msgs if "result" in m or "error" in m), msgs[0] if msgs else {})
+
+
 class McpClient:
     def __init__(self, url, *, min_gap=1.0, timeout=90):
         self.url, self.min_gap, self.timeout = url, min_gap, timeout
         self.sid, self._last, self._id, self._ready = None, 0.0, 0, False
+        self._lock = threading.Lock()
 
     def _post(self, payload, timeout=None):
-        gap = time.time() - self._last
-        if gap < self.min_gap:
-            time.sleep(self.min_gap - gap)
+        with self._lock:  # threads that share a client still keep min_gap between calls
+            wait = min(self.min_gap, self.min_gap - (time.time() - self._last))
+            if wait > 0:
+                time.sleep(wait)
+            self._last = time.time()
         h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
              "MCP-Protocol-Version": PROTO, "User-Agent": UA}
         if self.sid:
@@ -39,12 +62,11 @@ class McpClient:
             if e.code == 429:
                 raise McpError(f"{self.url} HTTP 429 rate limit (wait; do not loop)")
             raise McpError(f"{self.url} HTTP {e.code}")
+        except (OSError, http.client.HTTPException) as e:  # offline, DNS, timeout, connection reset
+            raise McpError(f"{self.url} unreachable ({getattr(e, 'reason', None) or e or type(e).__name__})") from None
         finally:
             self._last = time.time()
-        for line in body.splitlines():
-            if line.startswith("data:"):
-                return json.loads(line[5:])
-        return json.loads(body) if body.strip() else {}
+        return parse_rpc(body, self.url)
 
     def _init(self):
         if self._ready:

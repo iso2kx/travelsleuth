@@ -20,8 +20,12 @@ CLI:
     python settings.py reset                # delete the file (back to defaults)
 """
 import json
+import math
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import InputError, check_party, run_cli  # noqa: E402
 
 DEFAULTS = {
     # money and market
@@ -49,6 +53,9 @@ DEFAULTS = {
 }
 
 CHOICES = {"cabin": ("economy", "premium", "business", "first")}
+RANGES = {"adults": (1, 30), "children": (0, 30), "rooms": (1, 30), "max_stops": (0, 9), "checked_bags": (0, 9),
+          "min_review": (0, 10), "min_stars": (0, 5)}
+_YES, _NO = ("1", "true", "yes", "y", "on"), ("0", "false", "no", "n", "off")
 _cache = {}
 
 
@@ -58,28 +65,70 @@ def path():
 
 
 def _load_file():
+    """The settings file as a dict, or None when there is none. Raises InputError when the file exists
+    but cannot be read: treating it as missing would silently drop (and then overwrite) every setting."""
+    p = path()
     try:
-        with open(path(), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        with open(p, encoding="utf-8-sig") as f:  # -sig: Notepad and PowerShell can add a BOM
+            data = json.load(f)
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as e:
+        raise InputError(f"cannot read the settings file {p} ({e}). Fix it, or delete it with: "
+                         "settings.py reset") from None
+    if not isinstance(data, dict):
+        raise InputError(f"the settings file {p} must hold a JSON object {{...}}. Fix it, or delete it "
+                         "with: settings.py reset")
+    return data
 
 
 def _coerce(key, raw):
+    """A flag / env / file value -> the checked, typed setting. Raises InputError (a ValueError)."""
+    try:
+        v = _typed(key, raw)
+    except InputError:
+        raise
+    except (TypeError, ValueError):
+        raise InputError(f"{key}: {raw!r} is not valid") from None
+    lo_hi = RANGES.get(key)
+    if lo_hi and v is not None and not (math.isfinite(v) and lo_hi[0] <= v <= lo_hi[1]):
+        raise InputError(f"{key} must be between {lo_hi[0]} and {lo_hi[1]}, got {raw!r}")
+    if key == "children_ages" and any(not 0 <= x <= 17 for x in v):
+        raise InputError(f"children_ages must be between 0 and 17, got {raw!r}")
+    return v
+
+
+def _typed(key, raw):
     base = DEFAULTS.get(key)
     if raw is None or raw == "":
         return base if key not in ("max_stops",) else None
+    if not isinstance(raw, str):  # typed values from the JSON file
+        if isinstance(base, bool):
+            if not isinstance(raw, bool):
+                raise InputError(f"{key} must be true or false, got {raw!r}")
+            return raw
+        if isinstance(raw, bool) or (key in ("currency", "country", "home_airport", "cabin")):
+            raise InputError(f"{key}: {raw!r} is not valid")
+        if isinstance(base, list):
+            return [int(x) for x in raw]
+        if isinstance(base, float):
+            return float(raw)
+        if int(raw) != raw:
+            raise InputError(f"{key} must be a whole number, got {raw!r}")
+        return int(raw)
     if isinstance(raw, str):
         r = raw.strip()
         if key in ("currency", "country", "home_airport"):
             n = {"currency": 3, "country": 2, "home_airport": 3}[key]
-            if not (len(r) == n and r.isalpha()):
-                raise ValueError(f"{key} must be {n} letters (e.g. {'EUR' if n == 3 and key == 'currency' else 'DE' if n == 2 else 'FRA'})")
+            if not (len(r) == n and r.isascii() and r.isalpha()):
+                raise InputError(f"{key} must be {n} letters (e.g. {'EUR' if n == 3 and key == 'currency' else 'DE' if n == 2 else 'FRA'})")
             return r.upper()
         if key == "max_stops":
             return None if r.lower() in ("", "any", "none") else int(r)
         if isinstance(base, bool):
-            return r.lower() in ("1", "true", "yes", "y", "on")
+            if r.lower() not in _YES + _NO:  # a typo must not quietly mean "no"
+                raise InputError(f"{key} must be yes or no, got {raw!r}")
+            return r.lower() in _YES
         if isinstance(base, int):
             return int(r)
         if isinstance(base, float):
@@ -87,9 +136,8 @@ def _coerce(key, raw):
         if isinstance(base, list):
             return [int(x) for x in r.replace(" ", "").split(",") if x]
         if key == "cabin" and r.lower() not in CHOICES["cabin"]:
-            raise ValueError(f"cabin must be one of {CHOICES['cabin']}")
+            raise InputError(f"cabin must be one of {', '.join(CHOICES['cabin'])}")
         return r.lower() if key == "cabin" else r
-    return raw
 
 
 class _Abort(Exception):
@@ -124,8 +172,12 @@ def load(quiet=False):
     """Merged settings dict. Runs the first-run questionnaire once if interactive."""
     if "s" in _cache:
         return _cache["s"]
-    data = _load_file()
     warn = False
+    try:
+        data = _load_file()
+    except InputError as e:
+        print(f"WARNING: {e}. Using defaults for this run.", file=sys.stderr)
+        data = {}
     if data is None and not os.environ.get("FTP_NO_SETUP"):
         if interactive():
             try:
@@ -140,17 +192,29 @@ def load(quiet=False):
     s = json.loads(json.dumps(DEFAULTS))
     src = {k: "default" for k in DEFAULTS}
     for k, v in (data or {}).items():
-        if k in s:
-            s[k] = {**s[k], **v} if isinstance(s[k], dict) and isinstance(v, dict) else v
+        if k not in s:
+            continue
+        try:
+            if k == "sources":
+                if not isinstance(v, dict):
+                    raise InputError(f"sources must be an object, got {v!r}")
+                s[k] = {**s[k], **{n: _coerce("direct_only", on) for n, on in v.items() if n in s[k]}}
+            else:
+                s[k] = _coerce(k, v)
             src[k] = "file"
+        except InputError as e:
+            print(f"WARNING: settings file {path()}: {e}. Using the default for it.", file=sys.stderr)
     for k in DEFAULTS:
         env = os.environ.get("FTP_" + k.upper())
-        if env is not None and not isinstance(DEFAULTS[k], dict):
-            s[k] = _coerce(k, env)
+        if env is not None and env.strip() and not isinstance(DEFAULTS[k], dict):  # empty = not set
+            try:
+                s[k] = _coerce(k, env)
+            except InputError as e:
+                raise InputError(f"environment variable FTP_{k.upper()}: {e}") from None
             src[k] = "env"
     # FTP_SITE: older alias for FTP_COUNTRY
     if os.environ.get("FTP_SITE") and src["country"] != "env":
-        s["country"], src["country"] = os.environ["FTP_SITE"].upper(), "env"
+        s["country"], src["country"] = _coerce("country", os.environ["FTP_SITE"]), "env"
     s["_source"] = src
     if warn:
         print(f"free-travel-pricing: no settings file; using {s['currency']}, country {s['country']}, "
@@ -166,21 +230,23 @@ def get(key, default=None):
 
 
 def cur(currency=None):
-    """The currency to use: the one given, else the user's setting, else USD. Always upper-case."""
-    c = (currency or "").strip().upper()
-    if len(c) == 3 and c.isalpha():
-        return c
+    """The currency to use: the one given, else the user's setting, else USD. Always upper-case.
+    A malformed code raises InputError instead of quietly pricing in another currency."""
+    if (currency or "").strip():
+        return _coerce("currency", currency)
     return (load(quiet=True).get("currency") or "USD").upper()
 
 
 def fill_party(a):
     """Fill an argparse namespace's adults / children / cabin that were left as None from the settings,
-    so every script prices the same party as best_fares.py. Returns the namespace."""
+    so every script prices the same party as best_fares.py, and check them. Returns the namespace."""
     s = None
     for key in ("adults", "children", "cabin"):
         if hasattr(a, key) and getattr(a, key) is None:
             s = s or load()
             setattr(a, key, s.get(key, DEFAULTS[key]))
+    if hasattr(a, "adults"):
+        check_party(a.adults, getattr(a, "children", 0) or 0)
     return a
 
 
@@ -190,10 +256,11 @@ def source_on(name):
 
 def save(data):
     p = path()
-    os.makedirs(os.path.dirname(p), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
     clean = {k: v for k, v in data.items() if k in DEFAULTS}
-    with open(p, "w", encoding="utf-8") as f:
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(clean, f, indent=2)
+    os.replace(p + ".tmp", p)
     _cache.pop("s", None)
     return p
 
@@ -261,8 +328,11 @@ def _main(argv):
         key, val = argv[1], " ".join(argv[2:])
         data = _load_file() or {}
         if key.startswith("sources."):
-            data.setdefault("sources", dict(DEFAULTS["sources"]))[key.split(".", 1)[1]] = _coerce("no_self_transfer", val)
-        elif key in DEFAULTS:
+            name = key.split(".", 1)[1]
+            if name not in DEFAULTS["sources"]:
+                raise InputError(f"unknown source {name!r}; sources: {', '.join(DEFAULTS['sources'])}")
+            data.setdefault("sources", dict(DEFAULTS["sources"]))[name] = _coerce("no_self_transfer", val)
+        elif key in DEFAULTS and key != "sources":
             data[key] = _coerce(key, val)
         else:
             print(f"unknown key {key!r}; keys: {', '.join(DEFAULTS)}"); return 2
@@ -284,4 +354,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))
