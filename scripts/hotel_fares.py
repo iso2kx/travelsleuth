@@ -127,7 +127,8 @@ _IMPERSONATE = "chrome"
 # scraper. These were previously two divergent copies and the card one lacked
 # CNY — so a Google response rendered in CNY parsed ZERO prices and every card
 # was silently skipped. Never fork this again.
-_CUR_RE = (r"(?:[€£$¥₹₩฿₫₱₪₺]|(?:USD|EUR|GBP|SGD|CHF|SEK|NOK|DKK|AUD|CAD|JPY|INR|CNY|"
+# A code inside a word is part of a name, not a currency: "NOMAD 24 Suites" is not MAD 24.
+_CUR_RE = (r"(?:[€£$¥₹₩฿₫₱₪₺]|(?<![A-Za-z])(?:USD|EUR|GBP|SGD|CHF|SEK|NOK|DKK|AUD|CAD|JPY|INR|CNY|"
            r"KRW|THB|MYR|IDR|VND|PHP|TWD|HKD|NZD|ZAR|AED|PLN|CZK|HUF|TRY|RON|BGN|ISK|RSD|UAH|GEL|"
            r"KZT|ILS|SAR|QAR|KWD|BHD|OMR|JOD|EGP|MAD|TND|KES|NGN|MOP|PKR|LKR|BDT|NPR|BRL|MXN|ARS|CLP|"
            r"COP|PEN|UYU|CRC|DOP|RM|Rp)\s?)\s*([0-9][0-9,.]*)")
@@ -183,7 +184,7 @@ def parse_cards(html, nights, currency):
         # the separator matters: without it "€42" + "38% less than usual" reads as €4238
         txt = c.text(separator=" ", strip=True)
         nmatch = re.search(r"(\d+)\s*night", txt)  # sanity: is the card for our night count?
-        price = stay_total(txt, nights)
+        price = stay_total(txt.replace(nm, " ", 1), nights)  # without the name: it can hold "PEN 2" or "$1"
         if price is None or price < floor:  # currency-aware floor per night, NOT a flat `< 10`
             continue
         rating = None

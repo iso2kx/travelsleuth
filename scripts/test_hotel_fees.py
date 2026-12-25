@@ -127,7 +127,7 @@ def test_agoda_rows_fees_basis():
     assert by["Fee Hotel"]["_fees_basis"] == "derived" and by["Fee Hotel"]["_hotel_fees"] == 27.0
     assert by["No Fee Hotel"]["_fees_basis"] == "derived" and by["No Fee Hotel"]["_hotel_fees"] is None
     assert by["Nightly Only Hotel"]["_fees_basis"] == "unknown" and by["Nightly Only Hotel"]["_hotel_fees"] is None
-    assert by["Nightly Only Hotel"]["price"] == "240.00"
+    assert by["Nightly Only Hotel"]["price"] == 240
     n = {r["name"]: r for r in hv._normalise(rows, "agoda", "Lisbon, Portugal", 3, "EUR")}
     assert n["Fee Hotel"]["fees_basis"] == "derived" and n["Fee Hotel"]["hotel_fees"] == 27.0
     assert n["Nightly Only Hotel"]["fees_basis"] == "unknown"
@@ -175,7 +175,7 @@ def test_tripcom_rows_all_in():
     raw = hv._tripcom_rows([hotel], 3, "USD")
     assert len(raw) == 1, raw
     r = raw[0]
-    assert r["price"] == "248.39", r["price"]          # all-in, not the 95.33 prepay part
+    assert r["price"] == 248.39, r["price"]          # all-in, not the 95.33 prepay part
     assert r["_due_at_hotel"] == 153.06 and r["_fee_items"] == ["Resort fee"]
     assert r["_room_name"] == "Run Of House" and r["_fees_basis"] == "itemised"
     rows = hv._normalise(raw, "tripcom", "Las Vegas, Nevada", 3, "USD")
@@ -185,18 +185,18 @@ def test_tripcom_rows_all_in():
     assert n["due_at_hotel"] == 153.06 and n["fee_items"] == ["Resort fee"] and n["room_name"] == "Run Of House"
     assert n["fees_basis"] == "itemised"
     # cents are rounded, not truncated (248.61 -> 249)
-    raw[0]["price"] = "248.61"
+    raw[0]["price"] = 248.61
     assert hv._normalise(raw, "tripcom", "Las Vegas, Nevada", 3, "USD")[0]["total"] == 249
     # a room with only payInfo (no fees due at the hotel) keeps the prepaid total
     hotel["roomInfo"][0]["priceInfoLayer"] = _layer(prepay="$206.00")
     r = hv._tripcom_rows([hotel], 3, "USD")[0]
-    assert r["price"] == "206.00" and r["_due_at_hotel"] is None and r["_fees_basis"] == "itemised", r
+    assert r["price"] == 206 and r["_due_at_hotel"] is None and r["_fees_basis"] == "itemised", r
     # no layer at all: falls back to the "Total price" text, and the fee basis is unknown
     del hotel["roomInfo"][0]["priceInfoLayer"]
     r = hv._tripcom_rows([hotel], 3, "USD")[0]
-    assert r["price"] == "248.00" and r["_fees_basis"] == "unknown", r
+    assert r["price"] == 248 and r["_fees_basis"] == "unknown", r
     hotel["roomInfo"][0]["priceInfo"]["priceExplanation"] = "Total price: US$1,607.50\n1 room × 3 nights"
-    assert hv._tripcom_rows([hotel], 3, "USD")[0]["price"] == "1607.50"
+    assert hv._tripcom_rows([hotel], 3, "USD")[0]["price"] == 1607.5
 
 
 # ---- grouping, room_match wiring and the 💵 printout (Lisbon-like rows) ----

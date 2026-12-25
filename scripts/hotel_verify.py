@@ -651,7 +651,7 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
         disc = ((room.get("consolidatedAppliedDiscount") or {}).get("totalDiscount"))
         rows.append({
             "name": name,
-            "price": f"{total:.2f}",
+            "price": round(total, 2),
             "score": (f"{rev.get('score')}" if rev.get("score") else "")
                      + (f" | {rev.get('reviewCount')} reviews" if rev.get("reviewCount") else ""),
             "dist": dist_s,
@@ -1004,7 +1004,7 @@ def _tripcom_rows(hotels, nights, currency):
         sub = {s.get("content"): s.get("number") for s in (ci.get("subScore") or [])}
         rows.append({
             "name": ((hi.get("nameInfo") or {}).get("name")) or "",
-            "price": f"{total:.2f}",
+            "price": round(total, 2),
             "score": (f"{ci.get('commentScore')}" if ci.get("commentScore") else "")
                      + (f" | {ci.get('commenterNumber')}" if ci.get("commenterNumber") else ""),
             "dist": "",
@@ -1440,7 +1440,8 @@ def _lockout(window, arrive):
     if len(ts) == 1:
         if not re.search(r"\b(until|till|before|by|to)\b", window, re.I):
             return "OK"            # "From 15:00": no stated end
-        ts.insert(0, 0)            # "Until 22:00": only an end
+        # "Until 22:00": only an end. "Until 02:00" ends after midnight, not before the day starts
+        ts = [0, ts[0] + (1440 if ts[0] < 360 else 0)]
     start, end = ts[0], ts[1]
     if (end - start) % 1440 in (0, 1439):
         return "OK"                # "00:00 to 24:00", "00:00 to 23:59": all day
@@ -1552,9 +1553,9 @@ def _normalise(raw, merchant, city, nights, currency=None):
     """
     out = []
     for h in raw:
-        p = str(h.get("price") or "")
-        # adapter prices are plain decimals ("248.390"); DOM prices are text in the page's own format
-        tot = float(p) if re.fullmatch(r"\d+(?:\.\d+)?", p) else parse_amount(p, currency)
+        p = h.get("price")
+        # the API adapters send numbers; prices read from a page are text in the page's own format
+        tot = p if isinstance(p, (int, float)) else parse_amount(p, currency)
         tot = round(tot) if tot else 0
         if tot < 1:
             continue

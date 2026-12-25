@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import InputError, check_dates, check_party, parse_amount as _num  # noqa: E402
+from _common import InputError, check_dates, check_party, normalize_currency, parse_amount as _num  # noqa: E402
 from _mcp import McpClient, McpError  # noqa: E402
 
 WEGO_URL = "https://mcp.wego.com/public-app/v1/mcp"
@@ -238,6 +238,7 @@ def trivago_best_deals(hotels, currency):
     """[(hotel, its cheapest deal, stay price)], only deals priced in `currency`. Raises McpError when
     Trivago answered in another currency only: those numbers cannot be compared or relabelled."""
     out, other = [], set()
+    currency = normalize_currency(currency)
     for h in hotels:
         deals = []
         for d in h.get("deals") or []:
