@@ -31,6 +31,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
+from _common import airports, check_dates, check_party, run_cli  # noqa: E402
 from _mcp import McpClient, McpError, flight_key  # noqa: E402
 from sellers import seller_info, badge, first_party, legend  # noqa: E402
 
@@ -62,6 +63,9 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
     """Cheapest-first rows. key = outbound flight numbers, then '|' and the return flights."""
     currency = _cur(currency)
     site = (site or __import__('settings').get('country') or 'US').upper()
+    check_dates(date, ret)
+    check_party(adults, children)
+    airports(dep), airports(arr)
     c = _c()
     new = {"from": dep.upper(), "to": arr.upper(), "fromDate": date, "adultsCount": adults}
     if ret:
@@ -115,6 +119,8 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
     pax = adults + children
     rows = []
     for t in sc.get("trips") or []:
+        if t.get("pricePerPerson") is None:
+            continue  # listed without a price: one such row must not sink the whole search
         legs = t.get("legs") or [{}]
         keys = _keys(t.get("tripId", ""))
         key = keys[0] + (("|",) + keys[1] if len(keys) > 1 else ())
@@ -176,10 +182,10 @@ def _main(argv):
     if a.sellers:
         print("\nSellers in this search (cheapest fare each):")
         for s in sorted(r["sellers"], key=lambda s: s["from"] or 0):
-            print(f"  {s['from']:>7}  {badge(s['info'])}")
+            print(f"  {s['from'] if s['from'] is not None else '-':>7}  {badge(s['info'])}")
     print("No baggage data. " + legend())
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

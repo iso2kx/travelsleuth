@@ -20,7 +20,8 @@ import time
 # PYTHONPATH defence: see fix_path() in _common.py.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import fix_path, airline_name  # noqa: E402
+from _common import (fix_path, airline_name, airports, check_dates, install_fli_error_detection,  # noqa: E402
+                     InputError, SearchBackendError, SearchUnavailable, run_cli)
 
 fix_path()
 
@@ -30,35 +31,59 @@ from fli.models import (  # noqa: E402
 )
 from fli.search import SearchFlights  # noqa: E402
 
+install_fli_error_detection()  # Google's HTTP-200 error answer raises instead of reading as "no flights"
 
-def multicity(legs, currency=None, retries=6):
-    """legs = [(dep, arr, 'YYYY-MM-DD'), ...] -> raw fli result list (tuples per itinerary)."""
+_CABIN = {"economy": SeatType.ECONOMY, "premium": SeatType.PREMIUM_ECONOMY,
+          "business": SeatType.BUSINESS, "first": SeatType.FIRST}
+
+
+def _apts(spec):
+    out = []
+    for c in airports(spec):
+        if not hasattr(Airport, c):
+            raise InputError(f"unknown airport code: {c}")
+        out.append([getattr(Airport, c), 0])
+    return out
+
+
+def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="economy"):
+    """legs = [(dep, arr, 'YYYY-MM-DD'), ...] -> raw fli result list (tuples per itinerary), or None when
+    Google answered with no itinerary. Raises SearchBackendError when the search did not complete."""
     currency = _cur(currency)
-    segs = [FlightSegment(
-        departure_airport=[[getattr(Airport, d), 0]],
-        arrival_airport=[[getattr(Airport, a), 0]],
-        travel_date=dt) for d, a, dt in legs]
+    for (_, _, d0), (_, _, d1) in zip(legs, legs[1:]):
+        check_dates(d0, d1)
+    check_dates(legs[0][2])
+    segs = [FlightSegment(departure_airport=_apts(d), arrival_airport=_apts(a), travel_date=dt) for d, a, dt in legs]
     flt = FlightSearchFilters(
         trip_type=TripType.MULTI_CITY,
-        passenger_info=PassengerInfo(adults=1),
+        passenger_info=PassengerInfo(adults=adults, children=children),
         flight_segments=segs,
         stops=MaxStops.ANY,
-        seat_type=SeatType.ECONOMY,
+        seat_type=_CABIN.get(cabin, SeatType.ECONOMY),
         sort_by=SortBy.CHEAPEST,
         show_all_results=True,
     )
-    for _ in range(retries):
+    err = None
+    for i in range(retries):
         try:
             res = SearchFlights().search(flt, currency=currency)
             if res:
                 return res
+            err = None
+        except SearchBackendError as e:
+            err = e
         except Exception as e:
-            print("  retry:", repr(e)[:100], file=sys.stderr)
-        time.sleep(5)
+            err = SearchUnavailable(e)
+        if err:
+            print("  retry:", str(err)[:100], file=sys.stderr)
+        if i < retries - 1:
+            time.sleep(5)
+    if err:
+        raise err
     return None
 
 
-def itineraries(legs, currency=None):
+def itineraries(legs, currency=None, **party):
     """Return [(total_price, [FlightResult per leg]), ...] sorted cheapest-first.
 
     KEY: each result item is a tuple of FlightResult (one per leg); the itinerary
@@ -66,7 +91,7 @@ def itineraries(legs, currency=None):
     the first leg. Filter out price-less entries.
     """
     currency = _cur(currency)
-    res = multicity(legs, currency=currency)
+    res = multicity(legs, currency=currency, **party)
     if not res:
         return []
     out = []
@@ -145,18 +170,23 @@ def _main(argv):
     ap = argparse.ArgumentParser(description="Price a multi-city ticket via fli.")
     ap.add_argument("legs", nargs="+", help="each leg as DEP:ARR:YYYY-MM-DD")
     ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
+    ap.add_argument("--adults", type=int, default=None, help="default: your settings")
+    ap.add_argument("--children", type=int, default=None, help="default: your settings")
+    ap.add_argument("--cabin", default=None, choices=list(_CABIN), help="default: your settings")
     ap.add_argument("--top", type=int, default=6)
     ap.add_argument("--leg1-from-hour", type=int, default=None,
                     help="only show itineraries whose leg-1 departs at/after this local hour")
     ap.add_argument("--detail", action="store_true",
                     help="show times, layovers, co2, legroom, wifi per leg")
-    a = ap.parse_args(argv)
+    a = __import__("settings").fill_party(ap.parse_args(argv))
     a.currency = _cur(a.currency)
     legs = []
     for s in a.legs:
-        d, ar, dt = s.split(":")
-        legs.append((d, ar, dt))
-    its = itineraries(legs, currency=a.currency)
+        parts = s.split(":")
+        if len(parts) != 3:
+            raise InputError(f"bad leg {s!r}: expected DEP:ARR:YYYY-MM-DD")
+        legs.append((parts[0].strip().upper(), parts[1].strip().upper(), parts[2].strip()))
+    its = itineraries(legs, currency=a.currency, adults=a.adults, children=a.children, cabin=a.cabin)
     if not its:
         print("No fares (thin route or rate-limited; retry).")
         return 1
@@ -167,7 +197,8 @@ def _main(argv):
             print(f"No itineraries with leg-1 dep >= {a.leg1_from_hour}:00")
             return 1
     label = " + ".join(f"{d}->{ar} {dt}" for d, ar, dt in legs)
-    print(f"MULTI-CITY {label}  ({a.currency})\n")
+    who = f"{a.adults} adult(s)" + (f" + {a.children} child(ren)" if a.children else "")
+    print(f"MULTI-CITY {label}  ({a.currency}, {who}, {a.cabin})\n")
     for total, lrs in its[:a.top]:
         print(f"{a.currency} {int(total)} TOTAL")
         for i, lr in enumerate(lrs, 1):
@@ -183,4 +214,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

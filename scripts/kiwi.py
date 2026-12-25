@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
+from _common import airports, check_dates, check_party, run_cli  # noqa: E402
 from _mcp import McpClient, McpError, flight_key  # noqa: E402
 
 URL = "https://mcp.kiwi.com"
@@ -54,6 +55,9 @@ def kiwi_flights(dep, arr, date, ret=None, *, currency=None, bags=0, hand_bags=N
     """Cheapest-first rows. `bags` = checked bags per traveller (0-2), priced INTO each fare
     for every adult AND child. Prices are totals for the whole party."""
     currency = _cur(currency)
+    check_dates(date, ret)
+    check_party(adults, children)
+    airports(dep), airports(arr)
     args = {"flyFrom": dep.upper(), "flyTo": arr.upper(), "departureDate": _dmy(date),
             "currency": currency, "sort": "price", "adults": adults, "children": children,
             "allow_self_transfer": bool(self_transfer)}
@@ -88,6 +92,8 @@ def kiwi_flights(dep, arr, date, ret=None, *, currency=None, bags=0, hand_bags=N
         raise McpError(f"kiwi: {sc['error']}")
     rows = []
     for it in sc.get("itineraries") or []:
+        if it.get("price") is None:
+            continue
         ob = it.get("outbound") or {}
         ib = it.get("inbound") or {}
         segs, rsegs = ob.get("segments") or [], ib.get("segments") or []
@@ -182,4 +188,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

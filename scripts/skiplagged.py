@@ -23,6 +23,7 @@ Library:
 !! Non-USD prices are SKIPLAGGED'S OWN USD CONVERSION (approximate). Each row
    keeps usd = the real quoted amount. Hidden-city rules: see HIDDEN_CITY_RULES.
 """
+import http.client
 import json
 import sys
 import time
@@ -31,6 +32,8 @@ import urllib.request
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
+from _common import airports, check_dates, check_party, run_cli  # noqa: E402
+from _mcp import McpError, parse_rpc  # noqa: E402
 
 URL = "https://mcp.skiplagged.com/mcp"
 _PROTO = "2025-03-26"
@@ -67,13 +70,15 @@ def _post(payload):
         if e.code == 429:
             raise SkiplaggedError("Skiplagged HTTP 429 rate limit - wait, don't retry in a loop")
         raise SkiplaggedError(f"Skiplagged HTTP {e.code}")
+    except (OSError, http.client.HTTPException) as e:  # offline, DNS, timeout, connection reset
+        raise SkiplaggedError(f"Skiplagged unreachable ({getattr(e, 'reason', None) or e or type(e).__name__})") from None
     finally:
         _last[0] = time.time()
     # Streamable-HTTP answers as SSE ("data: {...}") or as plain JSON.
-    for line in body.splitlines():
-        if line.startswith("data: "):
-            return json.loads(line[6:])
-    return json.loads(body)
+    try:
+        return parse_rpc(body, "Skiplagged")
+    except McpError as e:
+        raise SkiplaggedError(str(e)) from None
 
 
 def _call(tool, args):
@@ -249,6 +254,11 @@ def sk_anywhere(origin, date, ret=None, *, currency=None, adults=1):
 _TAG = {"hidden-city": "🫥HIDDEN", "interline": "🔀SELF-XFER", "standard": ""}
 
 
+def _text(v):
+    """Skiplagged fields can be a list or missing."""
+    return "/".join(map(str, v)) if isinstance(v, list) else str(v if v is not None else "?")
+
+
 def _main(argv):
     import argparse
     ap = argparse.ArgumentParser(description="Skiplagged fares (hidden-city, interline, flex).")
@@ -272,6 +282,11 @@ def _main(argv):
         a.ret, a.date, a.arr = a.date, a.arr, None
     elif not a.date:
         ap.error("DATE is required")
+    check_dates(a.date, a.ret)
+    check_party(a.adults, a.children)
+    for spec in (a.dep, a.arr):
+        if spec is not None:
+            airports(spec)
     try:
         if a.mode == "anywhere":
             r = sk_anywhere(a.dep, a.date, a.ret, currency=a.currency, adults=a.adults)
@@ -319,8 +334,8 @@ def _main(argv):
           f"({len(rows)} rows of {r['total']}){fx}")
     for i, x in enumerate(rows[:a.top], 1):
         arr = x["arrive"] + (f"+{x['plus_days']}" if x["plus_days"] else "")
-        print(f"{i:>2} {x['currency']} {x['price']:>8,.0f}  {x['stops']}st {x['duration']:>8} "
-              f"{x['depart']}->{arr:<8} {x['airlines'][:34]:<34} {_TAG[x['kind']]}")
+        print(f"{i:>2} {x['currency']} {x['price']:>8,.0f}  {x['stops']}st {_text(x['duration']):>8} "
+              f"{x['depart']}->{arr:<8} {_text(x['airlines'])[:34]:<34} {_TAG[x['kind']]}")
         print(f"     book: {x['book_url']}")
     kinds = {x["kind"] for x in rows[:a.top]}
     if "hidden-city" in kinds:
@@ -331,4 +346,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

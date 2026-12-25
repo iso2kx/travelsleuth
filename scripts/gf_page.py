@@ -27,12 +27,8 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-try:
-    from _common import fix_path, cache_get, cache_set, normalize_currency, throttle
-except ImportError:
-    import os
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from _common import fix_path, cache_get, cache_set, normalize_currency, throttle
+from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
+                     check_dates, run_cli)
 fix_path()
 
 BASE = "https://www.google.com/travel/flights"
@@ -74,10 +70,10 @@ def _leg(date, dep, arr, max_stops):
     out = _ld(2, date.encode())
     if max_stops is not None:
         out += _vi(5, max_stops)
-    for c in dep.split(","):
-        out += _ld(13, _ld(2, c.strip().upper().encode()))
-    for c in arr.split(","):
-        out += _ld(14, _ld(2, c.strip().upper().encode()))
+    for c in airports(dep):
+        out += _ld(13, _ld(2, c.encode()))
+    for c in airports(arr):
+        out += _ld(14, _ld(2, c.encode()))
     return out
 
 
@@ -204,7 +200,9 @@ def history_line(ins):
     h = (ins or {}).get("history") or []
     if not h:
         return ""
-    p = [x[1] for x in h]
+    p = [x[1] for x in h if isinstance(x[1], (int, float))]
+    if not p:
+        return ""
     return (f"Price history ({h[0][0]} -> {h[-1][0]}, {len(h)} days): "
             f"min {min(p):,} · max {max(p):,} · now {p[-1]:,}")
 
@@ -225,6 +223,7 @@ def _main(argv):
     ap.add_argument("--json", action="store_true")
     a = __import__("settings").fill_party(ap.parse_args(argv))
     cur = normalize_currency(a.currency)
+    check_dates(a.date, a.ret)
     try:
         p = read_page(a.dep, a.arr, a.date, a.ret, currency=cur, adults=a.adults, children=a.children,
                       cabin=a.cabin, stops="nonstop" if a.nonstop else None)
@@ -250,4 +249,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

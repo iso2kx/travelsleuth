@@ -6,7 +6,7 @@ Usage:
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import SearchBackendError
+from _common import SearchBackendError, InputError, run_cli
 from flight_prices import fares
 
 
@@ -19,10 +19,11 @@ def scan(legs, currency=None, max_hours=42):
             rows = fares(dep, arr, date, currency=currency, max_hours=max_hours, cache_ttl=0)
         except SearchBackendError as e:
             # The whole point: this is NOT "no flights".
-            print("%-28s BACKEND_FAULT gRPC %s (%s) - UNKNOWN, retry later"
-                  % (tag, e.code, e.name), flush=True)
+            print("%-28s FAULT %s - UNKNOWN, retry later" % (tag, str(e)[:200]), flush=True)
             out.append((tag, None, "fault"))
             continue
+        except InputError:
+            raise
         except Exception as e:
             print("%-28s ERROR %s" % (tag, str(e)[:70]), flush=True)
             out.append((tag, None, "error"))
@@ -39,12 +40,32 @@ def scan(legs, currency=None, max_hours=42):
     return out
 
 
-if __name__ == "__main__":
+def _legs(text):
     import ast
-    legs = ast.literal_eval(sys.argv[1])
-    res = scan(legs)
+    try:
+        legs = [(str(d), str(a), str(t)) for d, a, t in ast.literal_eval(text)]
+    except (ValueError, SyntaxError, TypeError):
+        legs = []
+    if not legs:
+        raise InputError("legs must look like \"[('JFK','LHR','2027-03-10'), ('LHR','CDG','2027-03-12')]\"")
+    return legs
+
+
+def _main(argv):
+    import argparse
+    ap = argparse.ArgumentParser(description="Tell a really empty route from a Google fault, for several legs.")
+    ap.add_argument("legs", help="\"[('JFK','LHR','2027-03-10'), ...]\"")
+    ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
+    ap.add_argument("--max-hours", type=int, default=42)
+    a = ap.parse_args(argv)
+    res = scan(_legs(a.legs), currency=a.currency, max_hours=a.max_hours)
     n_ok = sum(1 for _, _, s in res if s == "ok")
     n_empty = sum(1 for _, _, s in res if s == "empty")
     n_fault = sum(1 for _, _, s in res if s in ("fault", "error"))
     print("\nSUMMARY: %d priced | %d genuinely empty | %d backend faults (unknown)"
           % (n_ok, n_empty, n_fault))
+    return 2 if n_fault else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(_main))

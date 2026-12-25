@@ -30,7 +30,8 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import fix_path, normalize_currency, fx_note  # noqa: E402
+from _common import (fix_path, normalize_currency, fx_note, airports, check_dates, InputError,  # noqa: E402
+                     SearchBackendError, run_cli)
 
 fix_path()
 
@@ -111,11 +112,15 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
     Returns a list of dicts (one per destination that had a fare):
         dest, city, price, stops, dur_min, airlines, nonstop, depart, arrive,
         plus_days, book_url  (+ 'outbound'/'return' when ret is set)
-    Destinations with no fare (thin/rate-limited/over max_hours) are omitted.
+    Destinations with no fare (thin route/over max_hours) are omitted. Destinations that could not be
+    checked (Google fault, no network, unknown code) are listed in discover.failed as {code: reason}.
     `skip` is an iterable of codes to exclude (e.g. the origin itself, nearby dupes).
     `on_progress(i, total, code, result_or_none)` is called after each lookup.
     """
     currency = normalize_currency(currency)
+    check_dates(date, ret)
+    airports(origin)
+    discover.failed = {}
     targets = _resolve_dests(regions, dests)
     skip = {s.strip().upper() for s in (skip or [])} | {origin.strip().upper()}
     codes = [c for c in targets if c not in skip]
@@ -129,8 +134,9 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
             rows = fares(origin, code, date, ret=ret, currency=currency,
                          max_hours=max_hours, cabin=cabin, adults=adults,
                          children=children, stops=stops, cache_ttl=cache_ttl)
-        except Exception:
+        except (SearchBackendError, InputError) as e:
             rows = []
+            discover.failed[code] = str(e)[:160]
         if rows:
             best = rows[0]
             if ret:
@@ -204,12 +210,13 @@ def _main(argv):
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    n = len([c for c in targets if c.upper() != a.origin.upper()])
+    skipped = {s.strip().upper() for s in skip or []} | {a.origin.strip().upper()}
+    n = len([c for c in targets if c.upper() not in skipped])
 
     def progress(i, total, code, row):
         if a.quiet or a.json:
             return
-        tag = (f"{cur} {int(row['price'])}" if row else "—")
+        tag = f"{cur} {int(row['price'])}" if row else "NOT CHECKED" if code in discover.failed else "—"
         print(f"  [{i:>2}/{total}] {code:<4} {tag}", file=sys.stderr, flush=True)
 
     if not (a.quiet or a.json):
@@ -224,16 +231,22 @@ def _main(argv):
         cache_ttl=0 if a.no_cache else 3600, on_progress=progress,
     )
 
+    failed = discover.failed
     if a.json:
         print(json.dumps({
-            "origin": a.origin, "date": a.date, "ret": a.ret, "currency": cur,
+            "failed": failed, "origin": a.origin, "date": a.date, "ret": a.ret, "currency": cur,
             "scanned": n, "found": len(rows), "results": rows[:a.top],
         }, ensure_ascii=False))
         return 0
 
+    if failed:
+        print(f"\n⚠️ {len(failed)} of {n} destinations could NOT be checked (not the same as no flights): "
+              f"{', '.join(failed)}. First error: {next(iter(failed.values()))}")
+    if not rows and failed:
+        return 2
     if not rows:
-        print("\nNo fares found (raise --max-price, widen --max-hours, or retry — "
-              "thin routes/rate-limits return empty).")
+        print("\nNo fares found (raise --max-price, widen --max-hours, or try "
+              "other dates).")
         return 1
 
     rt = f"  (round-trip, back {a.ret})" if a.ret else "  (one-way)"
@@ -249,4 +262,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

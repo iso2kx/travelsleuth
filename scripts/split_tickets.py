@@ -33,12 +33,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-try:
-    from _common import normalize_currency, SearchBackendError
-except ImportError:
-    import os
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from _common import normalize_currency, SearchBackendError
+from _common import normalize_currency, SearchBackendError, InputError, airports, check_dates, run_cli  # noqa: E402
 from flight_prices import fares, _hm  # noqa: E402
 
 SELF_TRANSFER_WARNING = (
@@ -66,7 +61,19 @@ def _safe_fares(*a, **kw):
     try:
         return fares(*a, **kw), None
     except SearchBackendError as e:
-        return [], f"BACKEND_FAULT ({e.code})"
+        return [], f"BACKEND_FAULT ({e.name})"
+
+
+def _codes(spec):
+    return airports(spec)
+
+
+def _leg_fares(*a, **kw):
+    """_safe_fares for a hub leg: a hub that Google does not know is skipped, not fatal."""
+    try:
+        return _safe_fares(*a, **kw)
+    except InputError as e:
+        return [], str(e)
 
 
 def _part(role, r, dep, arr, date):
@@ -78,9 +85,12 @@ def _part(role, r, dep, arr, date):
 
 def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0,
               leg_stops="nonstop", overnight=False, top=8, max_hours=None, max_conn_h=24.0,
-              hub_source="both"):
+              hub_source="both", party=None):
+    """`party`: {"adults", "children", "cabin"} for every ticket; prices are totals for the party."""
     currency = _cur(currency)
-    base, base_err = _safe_fares(dep, arr, date, currency=currency, max_hours=max_hours)
+    party = party or {}
+    base, base_err = _safe_fares(dep, arr, date, currency=currency, max_hours=max_hours, **party)
+    dep_set, arr_set = set(_codes(dep)), set(_codes(arr))
     baseline = base[0] if base else None
     if via:
         cands, src = [c.strip().upper() for c in via.split(",") if c.strip()], "user"
@@ -100,16 +110,16 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
             for h in pair:
                 if h and h not in cands:
                     cands.append(h)
-    cands = [c for c in cands if c not in (dep, arr)]
+    cands = [c for c in cands if c not in dep_set | arr_set]
     sk_set = set(s) if not via else set()  # self-transfer hubs often connect after midnight: try day+1 too
-    n = min(len(cands), MAX_HUBS, len(cands) if via else hubs)
+    n = min(len(cands), MAX_HUBS, len(cands) if via else max(1, hubs))
     tried, skipped, legs_err, found = [], cands[n:], {}, []
     rejected = Counter()
     min_conn = int(min_conn_h * 60)
     d0 = datetime.strptime(date, "%Y-%m-%d")
     for hub in cands[:n]:
         tried.append(hub)
-        first, e1 = _safe_fares(dep, hub, date, currency=currency, stops=leg_stops)
+        first, e1 = _leg_fares(dep, hub, date, currency=currency, stops=leg_stops, **party)
         if e1:
             legs_err[f"{dep}-{hub}"] = e1
         if not first:
@@ -120,7 +130,7 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
         for d in days:
             # A Skiplagged hub can sit before a connecting ticket (KUL then MCT to LHR), so allow 1 stop after it.
             s2 = "1" if (hub in sk_set and leg_stops == "nonstop") else leg_stops
-            rows, e2 = _safe_fares(hub, arr, d, currency=currency, stops=s2)
+            rows, e2 = _leg_fares(hub, arr, d, currency=currency, stops=s2, **party)
             if e2:
                 legs_err[f"{hub}-{arr} {d}"] = e2
             seconds += [(d, r) for r in rows[:LEG_TOP * 2]]
@@ -165,18 +175,19 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
     for f in ranked:
         if baseline:
             f["savings_vs_packaged"] = round(baseline["price"] - f["total"], 2)
-    return {"mode": "hub", "query": [dep, arr, date], "currency": currency,
+    return {"mode": "hub", "query": [dep, arr, date], "currency": currency, "party": party,
             "packaged": _part("packaged", baseline, dep, arr, date) if baseline else None,
             "packaged_error": base_err, "hubs_source": src, "hubs_tried": tried,
             "hubs_skipped": skipped, "leg_errors": legs_err, "rejected": dict(rejected),
             "itineraries": ranked, "warning": SELF_TRANSFER_WARNING}
 
 
-def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None):
+def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None, party=None):
     currency = _cur(currency)
-    pkg, pe = _safe_fares(dep, arr, date, ret=ret, currency=currency, max_hours=max_hours)
-    out, oe = _safe_fares(dep, arr, date, currency=currency, max_hours=max_hours)
-    back, be = _safe_fares(arr, dep, ret, currency=currency, max_hours=max_hours)
+    party = party or {}
+    pkg, pe = _safe_fares(dep, arr, date, ret=ret, currency=currency, max_hours=max_hours, **party)
+    out, oe = _safe_fares(dep, arr, date, currency=currency, max_hours=max_hours, **party)
+    back, be = _safe_fares(arr, dep, ret, currency=currency, max_hours=max_hours, **party)
     combos = []
     for a in out[:LEG_TOP]:
         for b in back[:LEG_TOP]:
@@ -194,7 +205,7 @@ def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None):
     for c in ranked:
         if base is not None:
             c["savings_vs_packaged"] = round(base - c["total"], 2)
-    return {"mode": "mixed_one_ways", "query": [dep, arr, date, ret], "currency": currency,
+    return {"mode": "mixed_one_ways", "query": [dep, arr, date, ret], "currency": currency, "party": party,
             "packaged_total": base, "packaged_url": pkg[0]["book_url"] if pkg else None,
             "errors": {k: v for k, v in (("packaged", pe), ("outbound", oe), ("return", be)) if v},
             "itineraries": ranked, "warning": MIXED_WARNING}
@@ -209,12 +220,15 @@ def _fmt_part(p, cur):
 
 def _print(res):
     cur = res["currency"]
+    p = res.get("party") or {}
+    print(f"All prices are totals for {p.get('adults', 1)} adult(s)"
+          + (f" + {p['children']} child(ren)" if p.get("children") else "") + f", {p.get('cabin', 'economy')}")
     if res["mode"] == "hub":
         dep, arr, date = res["query"]
         pk = res["packaged"]
         print(f"SPLIT-TICKET {dep}->{arr} {date}  hubs tried: {', '.join(res['hubs_tried']) or '-'}"
               f"  ({res['hubs_source']})")
-        print(f"Packaged cheapest: " + (f"{cur} {pk['price']:,.0f} {pk['airlines']} "
+        print("Packaged cheapest: " + (f"{cur} {pk['price']:,.0f} {pk['airlines']} "
               f"{pk['stops']}st {_hm(pk['dur_min'])}" if pk else f"n/a {res['packaged_error'] or ''}"))
         if res["leg_errors"]:
             print(f"⚠️ leg faults (NOT empty routes - re-run later): {res['leg_errors']}")
@@ -264,20 +278,25 @@ def _main(argv):
     ap.add_argument("--leg-stops", default="nonstop", choices=["nonstop", "1"])
     ap.add_argument("--overnight", action="store_true")
     ap.add_argument("--max-hours", type=int, default=None)
+    ap.add_argument("--adults", type=int, default=None, help="default: your settings")
+    ap.add_argument("--children", type=int, default=None, help="default: your settings")
+    ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"], help="default: your settings")
     ap.add_argument("--top", type=int, default=6)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--hub-source", default="both", choices=["both", "google", "skiplagged"],
                     help="where auto hubs come from (default both: Skiplagged's self-transfer hubs interleaved with Google's layovers)")
-    a = ap.parse_args(argv)
+    a = __import__("settings").fill_party(ap.parse_args(argv))
     cur = normalize_currency(a.currency)
-    dep, arr = a.dep.upper(), a.arr.upper()
+    check_dates(a.date, a.ret)
+    dep, arr = ",".join(airports(a.dep)), ",".join(airports(a.arr))
+    party = {"adults": a.adults, "children": a.children, "cabin": a.cabin}
     if a.ret:
-        res = split_mixed(dep, arr, a.date, a.ret, currency=cur, top=a.top, max_hours=a.max_hours)
+        res = split_mixed(dep, arr, a.date, a.ret, currency=cur, top=a.top, max_hours=a.max_hours, party=party)
     else:
         res = split_hub(dep, arr, a.date, currency=cur, via=a.via, hubs=min(a.hubs, MAX_HUBS),
                         min_conn_h=a.min_connection, leg_stops=a.leg_stops,
                         overnight=a.overnight, top=a.top, max_hours=a.max_hours,
-                        max_conn_h=a.max_connection, hub_source=a.hub_source)
+                        max_conn_h=a.max_connection, hub_source=a.hub_source, party=party)
     if a.json:
         print(json.dumps(res, ensure_ascii=False, default=str)); return 0
     _print(res)
@@ -285,4 +304,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

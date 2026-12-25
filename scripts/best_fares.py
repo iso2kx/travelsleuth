@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import settings as S  # noqa: E402
-from _common import fix_path, normalize_currency, SearchBackendError  # noqa: E402
+from _common import fix_path, SearchBackendError, airports, check_dates, check_party, run_cli  # noqa: E402
 
 fix_path()
 
@@ -142,7 +142,7 @@ def _kiwi(dep, arr, date, ret, o):
 
 def _keep(r, arr, o):
     """Post-filters every source shares (Google/Skiplagged/Wego each filter differently server-side)."""
-    if r.get("to") and r["to"].upper() not in arr.upper().split(","):
+    if r.get("to") and r["to"].upper() not in airports(arr):
         return False  # landed elsewhere (hidden-city remnant or other airport)
     if r.get("ground") and not o.get("ground"):
         return False  # bus/train sold as a "flight" by Wego (e.g. Flixbus); --ground keeps them
@@ -179,6 +179,9 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
     currency = S.cur(currency)
     adults = st["adults"] if adults is None else adults
     children = st["children"] if children is None else children
+    check_dates(date, ret)
+    check_party(adults, children)
+    airports(dep), airports(arr)  # malformed codes fail here, once, not once per source
     cabin = cabin or st["cabin"]
     bags = st["checked_bags"] if bags is None else bags
     max_stops = st["max_stops"] if max_stops is None else max_stops
@@ -282,6 +285,8 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
             m["maybe_self_transfer"] = True
         if fees_n.get(m["key"]):
             m["bag_fee"] = fees_n[m["key"]]["fee"]
+        if no_self_transfer and (m["self_transfer"] or m["maybe_self_transfer"]):
+            continue  # "protected itineraries only" also excludes the ones that are probably separate tickets
         rows.append(m)
     if sort == "duration":
         rows.sort(key=lambda m: (m["dur_min"] or 10 ** 6, m["best"]))
@@ -302,6 +307,8 @@ def cheapest_days(dep, arr, date, ret=None, *, flex=3, currency=None, adults=1, 
     from datetime import date as _d, timedelta
     from kiwi import kiwi_flights
     currency = S.cur(currency)
+    check_dates(date, ret)
+    flex = abs(flex)
     d0 = _d.fromisoformat(date)
     days = {(d0 + timedelta(days=i)).isoformat() for i in range(-flex, flex + 1)}
     nights = (_d.fromisoformat(ret) - d0).days if ret else None
@@ -367,23 +374,26 @@ def _main(argv):
     ap.add_argument("--no-cache", action="store_true", help="fresh Google fare (always use for watches)")
     ap.add_argument("--top", type=int, default=12); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    flex_days = None
     if a.flex:
+        say = (lambda *x: print(*x, file=sys.stderr)) if a.json else print  # stdout stays valid JSON
         st = S.load()
         ad = st["adults"] if a.adults is None else a.adults
         ch = st["children"] if a.children is None else a.children
         cal = cheapest_days(a.dep, a.arr, a.date, a.ret, flex=a.flex, currency=a.currency, adults=ad, children=ch,
                             cabin=a.cabin)
+        flex_days = [{"date": d, "ret": rd, "price": p, "source": src} for d, rd, p, src in cal]
         if not cal:
-            print("Flex scan found no prices; searching the given date only. "
+            say("Flex scan found no prices; searching the given date only. "
                   + "; ".join(getattr(cheapest_days, "errors", [])))
         else:
             cur = S.cur(a.currency)
-            print(f"Cheapest days within +/-{a.flex} of {a.date} (indicative: Kiwi whole-party prices, "
+            say(f"Cheapest days within +/-{a.flex} of {a.date} (indicative: Kiwi whole-party prices, "
                   f"Skiplagged 1-adult calendar; {cur}):")
             for d, rd, p, src in cal[:7]:
-                print(f"  {d}{' -> ' + rd if rd else ''}  {p:>8.0f}  {src}" + ("   <- searching this day" if (d, rd) == cal[0][:2] else ""))
+                say(f"  {d}{' -> ' + rd if rd else ''}  {p:>8.0f}  {src}" + ("   <- searching this day" if (d, rd) == cal[0][:2] else ""))
             a.date, a.ret = cal[0][0], cal[0][1] or a.ret
-            print()
+            say()
     r = best_fares(a.dep, a.arr, a.date, a.ret, currency=a.currency, site=a.site, adults=a.adults,
                    children=a.children, cabin=a.cabin, wego=False if a.no_wego else None, skiplagged=False if a.no_skiplagged else None,
                    bags=a.bags, cache_ttl=0 if a.no_cache else 3600, max_hours=a.max_hours,
@@ -392,7 +402,8 @@ def _main(argv):
                    airlines=a.airlines, depart_after=a.depart_after, depart_before=a.depart_before, sort=a.sort,
                    ground=a.ground, kiwi=False if a.no_kiwi else None, wego_budget=a.wego_budget)
     if a.json:
-        print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return 0
+        extra = {"flex_days": flex_days} if flex_days is not None else {}
+        print(json.dumps({**r, **extra, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return 0
     cur, pax = r["currency"], r["pax"]
     party = f"{r['adults']} adult{'s' if r['adults'] > 1 else ''}" + (f" + {r['children']} child" if r["children"] else "")
     print(f"{r['route']} {a.date}{' / ' + a.ret if a.ret else ' one-way'}  ({cur} total for {party}, {r['cabin']}, "
@@ -469,4 +480,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

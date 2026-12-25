@@ -13,6 +13,7 @@ import argparse, json, os, sys
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import airports, check_dates, run_cli  # noqa: E402
 API = "https://www.trip.com/restapi/soa2/27015/FlightListSearchSSE"
 
 
@@ -65,7 +66,9 @@ def parse(d):
     names = {a["code"]: a["name"] for a in d.get("airlineList") or []}
     rows = []
     for it in d.get("itineraryList") or []:
-        segs = it["journeyList"][0]["transSectionList"]
+        segs = ((it.get("journeyList") or [{}])[0]).get("transSectionList")
+        if not segs or not it.get("policies"):
+            continue  # sold out while the list was built: nothing to price
         p = min(it["policies"], key=lambda p: p["price"]["totalPrice"])
         bag = next((e["extendValue"].replace("Checked baggage: ", "") for t in p.get("tagList", [])
                     if t["key"] == "FREE_CHECKED_BAGGAGE" for e in t.get("extendInfo", []) if e["extendKey"] == "bagFormat"),
@@ -139,6 +142,8 @@ def main(argv):
     import settings as S
     a = S.fill_party(ap.parse_args(argv))
     cur = S.cur(a.currency)
+    check_dates(a.date)
+    airports(a.dep), airports(a.arr)
     rows = fares(a.dep, a.arr, a.date, cur, a.adults, bag=not a.no_bag_filter)
     if a.nonstop:
         rows = [r for r in rows if r["stops"] == 0]
@@ -157,4 +162,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]) or 0)
+    sys.exit(run_cli(main) or 0)

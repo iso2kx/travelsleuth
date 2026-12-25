@@ -26,6 +26,9 @@ import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
+from _common import InputError, airports, check_dates, run_cli  # noqa: E402
+
+REGIONS = ("anywhere", "europe", "southern_europe", "asia", "africa", "north_america", "south_america", "oceania")
 
 _VENV_PY = "Scripts/python.exe" if os.name == "nt" else "bin/python"
 _CANDIDATES = ["~/.venvs/fli-0.11/" + _VENV_PY]
@@ -35,8 +38,8 @@ NEW_PY = os.path.expanduser(os.environ.get("FLI_NEW_PY") or next(
 
 def _has_explore():
     try:
-        from fli.search import SearchExplore  # noqa: F401
-        return True
+        from fli.search import SearchExplore
+        return bool(SearchExplore)
     except Exception:
         return False
 
@@ -64,16 +67,19 @@ def _main(argv):
     import argparse
     ap = argparse.ArgumentParser(description="Google Flights Explore: cheapest destinations, one request.")
     ap.add_argument("origin"); ap.add_argument("date"); ap.add_argument("ret", nargs="?", default=None)
-    ap.add_argument("--region", default="anywhere"); ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
+    ap.add_argument("--region", default="anywhere", type=str.lower, choices=REGIONS); ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
     ap.add_argument("--max-price", type=float); ap.add_argument("--nonstop", action="store_true")
     ap.add_argument("--top", type=int, default=20); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     a.currency = _cur(a.currency)
+    check_dates(a.date, a.ret)
+    if len(airports(a.origin)) != 1:
+        raise InputError("explore.py takes one origin airport (e.g. LHR), not a city code or a list")
     if not _has_explore():
         if not os.path.exists(NEW_PY):
             print(f"EXPLORE UNAVAILABLE: no fli>=0.11 venv at {NEW_PY} (see this file's header). "
                   "Use discover.py instead."); return 2
-        env = {**os.environ, "PYTHONPATH": ""}
+        env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8"}
         return subprocess.call([NEW_PY, os.path.abspath(__file__), *argv], env=env)
     try:
         rows, total = run(a.origin, a.date, a.ret, region=a.region, currency=a.currency,
@@ -98,4 +104,4 @@ def _main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))

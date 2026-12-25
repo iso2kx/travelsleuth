@@ -26,20 +26,16 @@ Library:
     best_by_day = fares_flex("LHR", "JFK", "2027-04-20", flex=3, currency="EUR")
 """
 import json
+import os
 import sys
 import time
 import urllib.parse
 from datetime import datetime, timedelta
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-try:
-    from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle,
-                         backoff, SearchBackendError, install_fli_error_detection, airline_name)
-except ImportError:
-    import os
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle,
-                         backoff, SearchBackendError, install_fli_error_detection, airline_name)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, backoff,  # noqa: E402
+                     SearchBackendError, SearchUnavailable, install_fli_error_detection, airline_name,
+                     InputError, airports, check_dates, check_party, run_cli)
 
 fix_path()
 
@@ -72,12 +68,11 @@ def _hm(minutes):
 
 
 def _airports(spec):
-    """'LHR' or 'LHR,LGW,STN' -> [[Airport.X,0], ...]; raises on unknown code."""
+    """'LHR', 'LHR,LGW,STN' or a city code ('LON') -> [[Airport.X,0], ...]; raises on unknown code."""
     out = []
-    for code in str(spec).split(","):
-        code = code.strip().upper()
+    for code in airports(spec):
         if not hasattr(Airport, code):
-            raise ValueError(f"Unknown airport code: {code}")
+            raise InputError(f"unknown airport code: {code}")
         out.append([getattr(Airport, code), 0])
     return out
 
@@ -94,7 +89,7 @@ def _codes(spec, enum, what):
             continue
         name = c if hasattr(enum, c) else "_" + c  # fli prefixes digit-led codes ("_7C")
         if not hasattr(enum, name):
-            raise ValueError(f"Unknown {what} code: {c}")
+            raise InputError(f"unknown {what} code: {c}")
         out.append(getattr(enum, name))
     return out
 
@@ -119,10 +114,13 @@ def build_filters(f):
         # WN/DL unchanged). So we pass them SWAPPED. carry_on is a bool in fli, so checked
         # bags cap at 1. Remove the swap once fli fixes the order (upstream PR punitarani/fli#271; re-run the LAS-LAX test).
         if int(f.get("bags") or 0) > 1:
-            raise ValueError("checked bags > 1 not supported (fli bool slot); use 1")
+            raise InputError("checked bags > 1 not supported (fli bool slot); use 1")
         kw["bags"] = BagsFilter(checked_bags=1 if f.get("carry_on") else 0,
                                 carry_on=bool(f.get("bags")))
     if f.get("alliance"):
+        bad = [a for a in f["alliance"].split(",") if a.strip().lower() not in _ALLIANCE]
+        if bad:
+            raise InputError(f"unknown alliance {bad[0]!r}: use {', '.join(_ALLIANCE)}")
         kw["alliances"] = [_ALLIANCE[a.strip().lower()] for a in f["alliance"].split(",")]
     if f.get("airlines"):
         kw["airlines"] = _codes(f["airlines"], Airline, "airline")
@@ -143,6 +141,9 @@ def build_filters(f):
     tr = None
     if any(f.get(k) is not None for k in ("depart_after", "depart_before",
                                           "arrive_after", "arrive_before")):
+        for k in ("depart_after", "depart_before", "arrive_after", "arrive_before"):
+            if f.get(k) is not None and not 0 <= f[k] <= 24:
+                raise InputError(f"{k.replace('_', '-')} must be an hour from 0 to 24, got {f[k]}")
         tr = TimeRestrictions(earliest_departure=f.get("depart_after"),
                               latest_departure=f.get("depart_before"),
                               earliest_arrival=f.get("arrive_after"),
@@ -232,8 +233,15 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     page_fallback: one-way only. When every RPC retry hits the gRPC fault
     envelope, read Google's public results page instead (gf_page.py). Rows then
     carry source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
+
+    Returns [] ONLY when Google answered and listed nothing. Raises SearchBackendError when Google
+    faulted, and its subclass SearchUnavailable when the search did not complete (offline, HTTP
+    error, unreadable answer): "we do not know" must never read as "no flights".
     """
     currency = normalize_currency(currency)
+    check_dates(date, ret)
+    check_party(adults, children)
+    dep, arr = ",".join(airports(dep)), ",".join(airports(arr))
     key = ("flights3", dep, arr, date, ret, currency, max_hours, cabin, adults,
            children, stops, sort, tuple(sorted((filters or {}).items())))
     fkw, time_r = build_filters(filters)
@@ -244,20 +252,23 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         return hit
 
     dep_apts, arr_apts = _airports(dep), _airports(arr)
-    segs = [FlightSegment(departure_airport=dep_apts, arrival_airport=arr_apts, travel_date=date,
-                          time_restrictions=time_r)]
-    trip = TripType.ONE_WAY
-    if ret:
-        segs.append(FlightSegment(departure_airport=arr_apts, arrival_airport=dep_apts, travel_date=ret))
-        trip = TripType.ROUND_TRIP
-    flt = FlightSearchFilters(
-        trip_type=trip, passenger_info=PassengerInfo(adults=adults, children=children),
-        flight_segments=segs, stops=_STOPS.get(stops, MaxStops.ANY),
-        seat_type=_CABIN.get(cabin, SeatType.ECONOMY),
-        sort_by=_SORT.get(sort, SortBy.CHEAPEST), show_all_results=True, **fkw,
-    )
+    trip = TripType.ROUND_TRIP if ret else TripType.ONE_WAY
+    try:
+        segs = [FlightSegment(departure_airport=dep_apts, arrival_airport=arr_apts, travel_date=date,
+                              time_restrictions=time_r)]
+        if ret:
+            segs.append(FlightSegment(departure_airport=arr_apts, arrival_airport=dep_apts, travel_date=ret))
+        flt = FlightSearchFilters(
+            trip_type=trip, passenger_info=PassengerInfo(adults=adults, children=children),
+            flight_segments=segs, stops=_STOPS.get(stops, MaxStops.ANY),
+            seat_type=_CABIN.get(cabin, SeatType.ECONOMY),
+            sort_by=_SORT.get(sort, SortBy.CHEAPEST), show_all_results=True, **fkw,
+        )
+    except ValueError as e:  # pydantic: same origin and destination, a date fli refuses...
+        errs = e.errors() if hasattr(e, "errors") else []
+        raise InputError("; ".join(x["msg"].replace("Value error, ", "") for x in errs) or str(e)) from None
     res = None
-    backend_err = None  # last HTTP-200 gRPC envelope, if any
+    backend_err = None  # last HTTP-200 gRPC envelope or failed request, if any
     if page_fallback and not ret and children == 0 and _rpc_tripped():
         # Circuit breaker: the RPC faulted within the last _TRIP_S seconds. Incidents
         # hit every route at once, so skip the ~30 s retry/backoff and go to the page.
@@ -269,19 +280,21 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             if res:
                 backend_err = None
                 break
+            if isinstance(backend_err, SearchUnavailable):
+                backend_err = None  # Google has now answered, so the earlier network error is over
         except SearchBackendError as e:
             # Google faulted behind HTTP 200. This is NOT an empty route.
             backend_err = e
             _RPC_FAULT_AT[0] = time.time()
             if not e.retryable:
                 break  # request error — retrying will fail identically
-        except Exception:
-            pass
+        except Exception as e:  # HTTP failure, no network, or an answer fli cannot parse
+            backend_err = SearchUnavailable(e)
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
     source = "rpc"
-    if not res and backend_err is not None and page_fallback and not ret             and children == 0:
-        # RPC is in a gRPC-13 incident. The public results page is a separate
+    if not res and backend_err is not None and page_fallback and not ret and children == 0:
+        # RPC is in a gRPC-13 incident (or unreachable). The public results page is a separate
         # Google surface that kept serving during the 2026-11-05 incident.
         res = _page_fallback(dep, arr, date, currency=currency, adults=adults,
                              cabin=cabin, stops=stops)
@@ -336,7 +349,8 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         if [x["price"] for x in base[:15]] == [x["price"] for x in rows[:15]]:
             for x in rows:
                 x["bags_ignored"] = True
-    cache_set(key, rows)
+    if source != "page":  # the thin page list must not hide the full list once the RPC recovers
+        cache_set(key, rows)
     return rows
 
 
@@ -363,19 +377,31 @@ def _page_fallback(dep, arr, date, **kw):
 
 def fares_flex(dep, arr, date, *, flex=3, **kw):
     """Scan date +/- `flex` days; return [(date, cheapest_price, cheapest_row), ...]
-    sorted by price. For round-trip, shifts BOTH dates together (keeps trip length)."""
-    base = datetime.strptime(date, "%Y-%m-%d")
+    sorted by price. For round-trip, shifts BOTH dates together (keeps trip length). Days in the past
+    are skipped. Days that Google could not answer are listed in fares_flex.failed; when no day at all
+    could be answered, the last error is raised."""
     ret = kw.get("ret")
+    check_dates(date, ret)
+    base = datetime.strptime(date, "%Y-%m-%d")
     ret_base = datetime.strptime(ret, "%Y-%m-%d") if ret else None
-    out = []
-    for off in range(-flex, flex + 1):
+    out, fares_flex.failed, err = [], [], None
+    for off in range(-abs(flex), abs(flex) + 1):
+        if off < 0 and (base + timedelta(days=off)).date() < datetime.now().date():
+            continue
         d = (base + timedelta(days=off)).strftime("%Y-%m-%d")
         kw2 = dict(kw)
         if ret_base:
             kw2["ret"] = (ret_base + timedelta(days=off)).strftime("%Y-%m-%d")
-        rows = fares(dep, arr, d, **kw2)
+        try:
+            rows = fares(dep, arr, d, **kw2)
+        except SearchBackendError as e:  # one bad day must not throw away the others
+            fares_flex.failed.append(d)
+            err = e
+            continue
         if rows:
             out.append((d, rows[0]["price"], rows[0]))
+    if err is not None and not out:
+        raise err
     out.sort(key=lambda x: x[1])
     return out
 
@@ -396,7 +422,6 @@ def _print_oneway(rows, dep, arr, date, currency, top, detail):
 
 def _print_detail_block(i, r, currency, direction=None):
     arr = r["arrive"] + (f" (+{r['plus_days']}d)" if r["plus_days"] else "")
-    head = f"{i}." if direction is None else f"   {direction}:"
     label = "" if direction else f"  ·  {r['airlines']}  ·  {r['stops']} stop{'s' if r['stops']!=1 else ''}  ·  {_hm(r['dur_min'])}"
     if direction:
         print(f"   {direction}: {r['airlines']} · {r['stops']}stop · {_hm(r['dur_min'])} · "
@@ -426,7 +451,7 @@ def _print_detail_block(i, r, currency, direction=None):
 
 
 def _main(argv):
-    import argparse, json
+    import argparse
     ap = argparse.ArgumentParser(description="Free live Google Flights fares via fli.")
     ap.add_argument("dep"); ap.add_argument("arr"); ap.add_argument("date")
     ap.add_argument("ret", nargs="?", default=None, help="return date YYYY-MM-DD (round-trip)")
@@ -484,7 +509,7 @@ def _main(argv):
         # Clean message, not a traceback — and never the words "no fares",
         # which would imply the route is empty when we simply don't know.
         print("BACKEND FAULT: %s" % e)
-        print("This is a transient Google-side error, NOT an empty route.")
+        print("The search did not complete. This is NOT an empty route.")
         if not a.flex and not a.json:
             _fallback_print(a, cur)
         else:
@@ -523,12 +548,16 @@ def _run(a, cur, common):
             print("No fares (thin route or rate-limited; retry)."); return 1
         if a.json:
             print(json.dumps({"route": f"{a.dep}->{a.arr}", "flex": a.flex,
-                              "by_price": [{"date": d, "price": p} for d, p, _ in scan]},
+                              "by_price": [{"date": d, "price": p} for d, p, _ in scan],
+                              "failed_days": fares_flex.failed},
                              ensure_ascii=False)); return 0
         print(f"{a.dep}->{a.arr} flex ±{a.flex}d around {a.date}  ({cur}, cheapest day first)")
         for d, p, r in scan:
             star = "  ⭐cheapest" if (d, p, r) == scan[0] else ""
-            print(f"  {d}  {cur} {int(p):>6}  ({_hm(r['dur_min'])}, {r.get('airlines','')}){star}")
+            print(f"  {d}  {cur} {int(p):>6}  ({_hm(r['dur_min'])}, "
+                  f"{(r.get('outbound') or r).get('airlines', '')}){star}")
+        if fares_flex.failed:
+            print(f"⚠️ no answer from Google for {', '.join(fares_flex.failed)}: a cheaper day may be missing")
         return 0
 
     rows = fares(a.dep, a.arr, a.date, **common)
@@ -577,4 +606,4 @@ def _run(a, cur, common):
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(run_cli(_main))
