@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""_common.py — shared helpers for the free-travel-pricing scripts.
+"""_common.py — shared helpers for the travelsleuth scripts.
 
 Provides:
   - PYTHONPATH defence (drop foreign venv paths that shadow this interpreter's packages)

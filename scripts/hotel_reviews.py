@@ -39,7 +39,7 @@ breakfast, a pool...).
 Limits: Wego allows about 10 searches a minute; this tool waits 6 s between Wego calls (up to 7
 calls per hotel: search, up to 2 map checks, up to 4 review pages). Trip.com's robots.txt does not
 allow automated access to /restapi/soa2/, which this uses (1-4 calls per hotel, 2 s apart). Results
-are cached on disk for 24 h (~/.cache/free-travel-pricing/reviews/, or $FTP_REVIEWS_CACHE; --no-cache
+are cached on disk for 24 h (~/.cache/travelsleuth/reviews/, or $FTP_REVIEWS_CACHE; --no-cache
 skips it), so a repeat run makes no calls. Use it only for your own trips, a few hotels at a time,
 and never in a fast loop over many hotels.
 """
@@ -55,8 +55,9 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import fold as _fold, run_cli  # noqa: E402
+from settings import user_path  # noqa: E402
 
-UA = {"User-Agent": "free-travel-pricing/1.0", "content-type": "application/json", "accept": "application/json"}
+UA = {"User-Agent": "travelsleuth/1.0", "content-type": "application/json", "accept": "application/json"}
 TRIP = "https://www.trip.com/restapi/soa2"
 TRIP_IMG = "https://ak-d.tripcdn.com/images"
 WEGO_GAP = 6.0       # seconds between Wego calls (about 10 a minute)
@@ -470,8 +471,7 @@ def _sites(reviews):
 
 
 def _cache_dir():
-    return os.environ.get("FTP_REVIEWS_CACHE") or os.path.join(os.path.expanduser("~"), ".cache",
-                                                               "free-travel-pricing", "reviews")
+    return os.environ.get("FTP_REVIEWS_CACHE") or user_path("cache", "reviews")
 
 
 def _cache_path(name, city, n_reviews, photos, reviews):

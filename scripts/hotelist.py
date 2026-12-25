@@ -24,7 +24,7 @@ def call(tool, args):
     req = urllib.request.Request(URL, body, {"Content-Type": "application/json",
                                              "Accept": "application/json, text/event-stream",
                                              # Cloudflare 403s the default "Python-urllib/x" UA; curl + named UAs pass
-                                             "User-Agent": "free-travel-pricing-hotelist/1.0"})
+                                             "User-Agent": "travelsleuth-hotelist/1.0"})
     try:
         d = json.load(urllib.request.urlopen(req, timeout=40))
     except ValueError:

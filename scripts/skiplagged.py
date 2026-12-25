@@ -62,7 +62,7 @@ def _post(payload):
         URL, data=json.dumps(payload).encode(), method="POST",
         headers={"Accept": "application/json, text/event-stream",
                  "Content-Type": "application/json", "MCP-Protocol-Version": _PROTO,
-                 "User-Agent": "free-travel-pricing/1.6.0"})
+                 "User-Agent": "travelsleuth/2.1.0"})
     try:
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             body = r.read().decode("utf-8", "replace")

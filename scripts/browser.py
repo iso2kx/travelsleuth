@@ -140,7 +140,7 @@ def _free_port():
 
 
 def _launch(exe):
-    prof = os.path.join(tempfile.gettempdir(), "free-travel-pricing-browser")
+    prof = os.path.join(tempfile.gettempdir(), "travelsleuth-browser")
     os.makedirs(prof, exist_ok=True)
     # Chrome writes DevToolsActivePort in its profile: reuse a browser still running from a
     # previous run (a second launch on the same profile hands off to it and ignores our port)

@@ -10,7 +10,7 @@ things that decide value for a traveller (window, m2, complaint themes, real roo
   python3 scripts/tripcom_value.py selftest
 Needs a browser the script can drive (browser.py finds or starts one; --port N to choose).
 Searches are for 1 adult, 1 room, private rooms, guest score 8+ (Trip.com list filters).
-Photo grids -> ~/.cache/free-travel-pricing/hotelimgs/grid_<hotelId>.jpg (FTP_PHOTO_DIR to change) ;
+Photo grids -> ~/.cache/travelsleuth/hotelimgs/grid_<hotelId>.jpg (FTP_PHOTO_DIR to change) ;
 view them before recommending. Needs ffmpeg on PATH (or FFMPEG=/path/to/ffmpeg).
 """
 import argparse, json, math, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
@@ -19,9 +19,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hotel_verify as hv  # noqa: E402
 from _common import InputError, check_dates, parse_amount, run_cli  # noqa: E402
+from settings import user_path  # noqa: E402
 
 PORT = None  # set in main(): --port, else browser.py
-OUT = os.environ.get("FTP_PHOTO_DIR") or os.path.join(os.path.expanduser("~"), ".cache", "free-travel-pricing", "hotelimgs")
+OUT = os.environ.get("FTP_PHOTO_DIR") or user_path("cache", "hotelimgs")
 FF = os.environ.get("FFMPEG") or "ffmpeg"
 CUR = None  # set in main(): --currency, else your settings.py currency
 W, H, COLS, MAXIMG = 450, 300, 4, 16          # 450x300 cells: 400x267 broke ffmpeg pad on 3:2 photos

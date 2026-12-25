@@ -10,7 +10,7 @@ No browser, no key. Sources (both public MCP endpoints, read 2026-12-16):
                             [--out grid.jpg] [--json]
     python hotel_compare.py --selftest
 
-Output: a numbered grid image (default ~/.cache/free-travel-pricing/compare/<city>_<dates>.jpg),
+Output: a numbered grid image (default ~/.cache/travelsleuth/compare/<city>_<dates>.jpg),
 plus a numbered text list with the same numbers. An agent that can see images should LOOK at the
 grid before it recommends a hotel: the photo catches what the numbers hide (a tired room, a dark
 windowless box, a building site next door).
@@ -26,7 +26,7 @@ When the hotel that hotel_reviews.py matched has a different name from the Triva
 says so, and the grid's guest strip shows the matched name. Read it before trusting the row.
 Both flags are slow on purpose: per hotel up to 7 Wego calls (6 s apart) and 1-4 Trip.com calls,
 about 30-50 s, because Wego allows about 10 searches a minute and Trip.com's robots.txt does not
-allow /restapi/soa2/. Results are cached for 24 h (~/.cache/free-travel-pricing/reviews/). With
+allow /restapi/soa2/. Results are cached for 24 h (~/.cache/travelsleuth/reviews/). With
 either flag the tool refuses more than 6 hotels unless you add --force: use --top 4-6.
 
 Limits: one main photo per hotel, picked by the hotel or the site. It is usually the best room, not
@@ -44,7 +44,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import check_dates, check_party, fold, parse_amount as _num, run_cli  # noqa: E402
 
-UA = {"User-Agent": "free-travel-pricing/1.0"}
+UA = {"User-Agent": "travelsleuth/1.0"}
 CELL_W, PHOTO_H, TEXT_H, COLS = 420, 280, 92, 4
 GUEST_H = 118  # strip of up to 3 guest photos under the main photo (only with --guest-photos)
 MAX_CHECKED = 6  # --dealbreakers / --guest-photos: more hotels than this need --force
@@ -306,7 +306,8 @@ def add_reviews(rows, city, *, dealbreakers=True, photos=False, check=None):
 
 
 def _default_out(city, a, b):
-    base = os.environ.get("FTP_PHOTO_DIR") or os.path.join(os.path.expanduser("~"), ".cache", "free-travel-pricing", "compare")
+    from settings import user_path
+    base = os.environ.get("FTP_PHOTO_DIR") or user_path("cache", "compare")
     slug = re.sub(r"[^a-z0-9]+", "-", city.lower()).strip("-") or "city"
     return os.path.join(base, f"{slug}_{a}_{b}.jpg")
 

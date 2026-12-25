@@ -1,14 +1,14 @@
 ---
-name: free-travel-pricing
+name: travelsleuth
 description: "Use when comparing hotels or pricing flights. Live, free, no keys."
-version: 2.0.0
+version: 2.1.0
 license: MIT
 compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py and tripcom_value.py; ffmpeg for tripcom_value.py --photos."
 metadata:
   tags: [hotels, hotel-comparison, photos, flights, booking, agoda, trip-com, wego, trivago, hotelist, google-flights]
 ---
 
-# Free Travel Pricing (flights + hotels)
+# travelsleuth (hotels + flights)
 
 Compare the same hotel across Booking.com, Agoda and Trip.com (live, needs a browser), and judge
 hotels from one image of their photos, prices and review ratings (Trivago and Hotelist, no browser).
@@ -19,6 +19,18 @@ Read `README.md` for setup and known limits.
 
 The rules below are for an AI agent that uses this skill to answer travel questions.
 
+## Before the first run: Python packages
+The `skills` installer copies files only. Check the packages from the skill directory:
+```bash
+python3 -c "import fli, curl_cffi, primp, selectolax, PIL"
+```
+If this fails, tell the user, then install the packages in a virtual environment in the skill directory:
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt      # Windows: .venv\Scripts\python
+```
+Then use that Python in place of `python3` in every command below. Do this once.
+
 ## First step: settings
 Prices use the traveller's currency and home market. Set them once:
 ```bash
@@ -28,6 +40,9 @@ python3 scripts/settings.py set country DE
 python3 scripts/settings.py show          # each value and where it came from
 ```
 Order of precedence: command-line flag > `FTP_<KEY>` environment variable > settings file > default.
+The settings file is `~/.config/travelsleuth/settings.json`. Every environment variable starts
+with `FTP_`. The skill was called free-travel-pricing before version 2.1.0; files saved under
+that name still work.
 An agent or a cron job never sees a prompt: it gets the defaults and one notice line on stderr.
 
 ## Commands (run from the skill directory)

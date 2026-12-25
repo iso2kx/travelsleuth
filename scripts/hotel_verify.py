@@ -1288,7 +1288,7 @@ def _room_type(unit):
 # moves), then route walking via OSRM. All free, no API key, same stack the
 # free OpenStreetMap services.
 # ---------------------------------------------------------------------------
-_UA = "free-travel-pricing/1.0 (hotel_verify landmark distance)"
+_UA = "travelsleuth/1.0 (hotel_verify landmark distance)"
 
 
 def _http_json(url, timeout=12):

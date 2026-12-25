@@ -11,7 +11,8 @@ github.com/mtnrabi/travel-agent-skills, by FlightPowers):
      only checks in the same currency, for the same party and with the same filters.
 
 History: one JSON line per ok check in
-  ~/.local/share/free-travel-pricing/fare_watch/<DEP>-<ARR>-<DATE>[-<RET>].jsonl  (or --file)
+  ~/.local/share/travelsleuth/fare_watch/<DEP>-<ARR>-<DATE>[-<RET>].jsonl  (or --file)
+  (a folder under the old name is still used when only it exists: settings.user_path)
 
 CLI:
     python fare_watch.py JFK LHR 2027-03-10 --currency USD --below 280
@@ -25,7 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings import cur as _cur  # noqa: E402
+from settings import cur as _cur, user_path  # noqa: E402
 from _common import (fix_path, normalize_currency, SearchBackendError, InputError, airports,  # noqa: E402
                      check_dates, run_cli)
 
@@ -33,8 +34,7 @@ fix_path()
 
 from flight_prices import fares  # noqa: E402
 
-STATE_DIR = os.environ.get("FTP_STATE_DIR") or os.path.join(
-    os.path.expanduser("~"), ".local", "share", "free-travel-pricing", "fare_watch")
+STATE_DIR = os.environ.get("FTP_STATE_DIR") or user_path("state", "fare_watch")
 
 
 def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None, adults=1, children=0,
@@ -87,7 +87,7 @@ def _main(argv):
     ap.add_argument("--adults", type=int, default=None, help="default: your settings")
     ap.add_argument("--children", type=int, default=None, help="default: your settings")
     ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"], help="default: your settings")
-    ap.add_argument("--file", help="history file (default under ~/.local/share/free-travel-pricing/fare_watch/)")
+    ap.add_argument("--file", help="history file (default under ~/.local/share/travelsleuth/fare_watch/)")
     a = __import__("settings").fill_party(ap.parse_args(argv))
     cur = normalize_currency(a.currency)
     check_dates(a.date, a.ret)

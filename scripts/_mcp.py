@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 PROTO = "2025-03-26"
-UA = "free-travel-pricing/1.6.0"
+UA = "travelsleuth/2.1.0"
 
 
 class McpError(RuntimeError):
@@ -73,7 +73,7 @@ class McpClient:
             return
         self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": PROTO, "capabilities": {},
-            "clientInfo": {"name": "free-travel-pricing", "version": "1.6.0"}}})
+            "clientInfo": {"name": "travelsleuth", "version": "2.1.0"}}})
         if self.sid:
             try:
                 self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})

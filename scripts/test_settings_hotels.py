@@ -39,6 +39,58 @@ def test_settings_precedence():
     print("ok test_settings_precedence")
 
 
+def test_old_name_fallback():
+    """After the rename, files under the old name (free-travel-pricing) keep working: the settings
+    file is read from the old folder when only it exists, and so are the watch history and cache
+    folders. A folder under the new name wins. FTP_* overrides still win over both. Temp HOME only."""
+    def child(home, code, extra=None):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("FTP_")}
+        e.update(HOME=home, USERPROFILE=home, FTP_NO_SETUP="1", **(extra or {}))
+        p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env=e, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60)
+        assert p.returncode == 0, p.stderr[-600:]
+        return p.stdout.strip(), p.stderr
+    show = ("import json, settings, hotel_watch, fare_watch, hotel_reviews; s = settings.load(); "
+            "print(json.dumps([settings.path(), s['currency'], hotel_watch.STATE_DIR, fare_watch.STATE_DIR, "
+            "hotel_reviews._cache_dir()]))")
+    with tempfile.TemporaryDirectory() as home:
+        new = lambda *p: os.path.join(home, *p[:-1], "travelsleuth", p[-1])
+        old = lambda *p: os.path.join(home, *p[:-1], "free-travel-pricing", p[-1])
+        # 1. nothing saved yet: the new name everywhere
+        out, _ = child(home, show)
+        sp, c, hw, fw, rc = json.loads(out)
+        assert sp == new(".config", "settings.json") and c == "USD", out
+        assert hw == new(".local", "share", "hotel_watch") and fw == new(".local", "share", "fare_watch"), out
+        assert rc == new(".cache", "reviews"), out
+        # 2. only the old folders exist: they are used, quietly
+        os.makedirs(os.path.dirname(old(".config", "settings.json")))
+        json.dump({"currency": "EUR"}, open(old(".config", "settings.json"), "w"))
+        os.makedirs(old(".local", "share", "hotel_watch"))
+        os.makedirs(old(".cache", "reviews"))
+        out, err = child(home, show)
+        sp, c, hw, fw, rc = json.loads(out)
+        assert sp == old(".config", "settings.json") and c == "EUR", out
+        assert hw == old(".local", "share", "hotel_watch") and rc == old(".cache", "reviews"), out
+        assert fw == new(".local", "share", "fare_watch"), out  # each folder on its own: no old fare_watch
+        assert err == "", err
+        out, _ = child(home, "import settings, sys; sys.argv[1:] = ['show']; settings._main(['show'])")
+        assert "old location, still read" in out, out
+        # 3. a file or folder under the new name wins
+        os.makedirs(os.path.dirname(new(".config", "settings.json")))
+        json.dump({"currency": "GBP"}, open(new(".config", "settings.json"), "w"))
+        os.makedirs(new(".local", "share", "hotel_watch"))
+        out, _ = child(home, show)
+        sp, c, hw, _fw, _rc = json.loads(out)
+        assert (sp, c, hw) == (new(".config", "settings.json"), "GBP", new(".local", "share", "hotel_watch")), out
+        # 4. the FTP_* overrides keep their names and win over both
+        f = os.path.join(home, "mine.json")
+        json.dump({"currency": "JPY"}, open(f, "w"))
+        out, _ = child(home, show, {"FTP_SETTINGS": f, "FTP_STATE_DIR": home, "FTP_REVIEWS_CACHE": home})
+        sp, c, hw, fw, rc = json.loads(out)
+        assert (sp, c, hw, fw, rc) == (f, "JPY", home, home, home), out
+    print("ok test_old_name_fallback")
+
+
 def test_settings_validation():
     import settings as S
     for k, v in (("currency", "EURO"), ("country", "DEU"), ("cabin", "lounge"), ("home_airport", "12")):
@@ -210,7 +262,7 @@ def test_single_source_party():
 
 
 if __name__ == "__main__":
-    for t in (test_settings_precedence, test_settings_validation, test_price_parse, test_room_kind,
+    for t in (test_settings_precedence, test_old_name_fallback, test_settings_validation, test_price_parse, test_room_kind,
               test_hotel_merge, test_neutral_defaults, test_no_prompt_without_terminal, test_single_source_party):
         t()
     print("ALL TESTS PASSED")

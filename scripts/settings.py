@@ -4,7 +4,9 @@
 Every script reads its defaults from here. Order of precedence:
     command-line flag  >  environment variable (FTP_<KEY>)  >  settings file  >  built-in default
 
-Settings file: $FTP_SETTINGS, else ~/.config/free-travel-pricing/settings.json
+Settings file: $FTP_SETTINGS, else ~/.config/travelsleuth/settings.json
+(the file under the old name, ~/.config/free-travel-pricing/, is still read when only it exists).
+Every environment variable starts with FTP_ (from the old name).
 
 First run: when no settings file exists and the script runs in an interactive
 terminal, a short questionnaire runs once and saves the answers. When it is not
@@ -58,10 +60,23 @@ RANGES = {"adults": (1, 30), "children": (0, 30), "rooms": (1, 30), "max_stops":
 _YES, _NO = ("1", "true", "yes", "y", "on"), ("0", "false", "no", "n", "off")
 _cache = {}
 
+APP = "travelsleuth"
+OLD_APP = "free-travel-pricing"  # the name before Dec 2026: its files and folders still work
+_KIND = {"config": (".config",), "state": (".local", "share"), "cache": (".cache",)}
+
+
+def user_path(kind, *parts):
+    """~/.config | ~/.local/share | ~/.cache (kind = config | state | cache) / travelsleuth / parts.
+
+    When that path does not exist but the same path under the old name does, return the old
+    one, so an existing settings file, watch history or cache keeps working after the rename."""
+    base = os.path.join(os.path.expanduser("~"), *_KIND[kind])
+    new, old = os.path.join(base, APP, *parts), os.path.join(base, OLD_APP, *parts)
+    return old if not os.path.exists(new) and os.path.exists(old) else new
+
 
 def path():
-    return os.environ.get("FTP_SETTINGS") or os.path.join(
-        os.path.expanduser("~"), ".config", "free-travel-pricing", "settings.json")
+    return os.environ.get("FTP_SETTINGS") or user_path("config", "settings.json")
 
 
 def _load_file():
@@ -217,7 +232,7 @@ def load(quiet=False):
         s["country"], src["country"] = _coerce("country", os.environ["FTP_SITE"]), "env"
     s["_source"] = src
     if warn:
-        print(f"free-travel-pricing: no settings file; using {s['currency']}, country {s['country']}, "
+        print(f"travelsleuth: no settings file; using {s['currency']}, country {s['country']}, "
               f"{s['adults']} adult(s), {s['cabin']}. Save yours once: python3 scripts/settings.py init "
               "(or settings.py set currency EUR).", file=sys.stderr)
     _cache["s"] = s
@@ -291,7 +306,7 @@ def wizard():
     """Interactive first-run setup. Returns the saved dict."""
     cur = _load_file() or {}
     s = {**json.loads(json.dumps(DEFAULTS)), **cur}
-    print("free-travel-pricing setup (Enter keeps the value in brackets; change later with settings.py)")
+    print("travelsleuth setup (Enter keeps the value in brackets; change later with settings.py)")
     s["currency"] = _ask("Currency for prices (e.g. USD, EUR, GBP, SGD, INR)", "currency", s["currency"])
     s["country"] = _ask("Your own country code - sets the market and booking sites (e.g. US, GB, DE, SG, IN)",
                         "country", s["country"])
@@ -346,7 +361,9 @@ def _main(argv):
     if cmd == "show":
         os.environ["FTP_NO_SETUP"] = "1"
         s = load(quiet=True)
-        print(f"settings file: {path()} ({'exists' if os.path.exists(path()) else 'not created yet'})")
+        old = OLD_APP in path() and not os.environ.get("FTP_SETTINGS")
+        print(f"settings file: {path()} ({'exists' if os.path.exists(path()) else 'not created yet'}"
+              f"{'; old location, still read' if old else ''})")
         for k in DEFAULTS:
             print(f"  {k:17} = {json.dumps(s[k]):40} ({s['_source'][k]})")
         return 0

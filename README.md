@@ -101,8 +101,7 @@ environment's Python. Without it, use `discover.py`, which does the same job mor
 ## Use with an AI agent
 
 This repository is an [Agent Skill](https://agentskills.io). [`SKILL.md`](SKILL.md) tells the agent
-which script to run, how to read the output and what to tell you. The skill's name is
-`free-travel-pricing`.
+which script to run, how to read the output and what to tell you.
 
 **With the `skills` installer** ([vercel-labs/skills](https://github.com/vercel-labs/skills), needs
 Node.js). It works with Claude Code, Codex, Cursor, OpenCode and other agents:
@@ -111,14 +110,15 @@ Node.js). It works with Claude Code, Codex, Cursor, OpenCode and other agents:
 npx skills add iso2kx/travelsleuth
 ```
 
-The installer copies the files only. Install the Python packages from the new skill folder with
-`pip install -r requirements.txt`.
+The installer copies the files only. `SKILL.md` tells your agent to install the Python packages before
+the first run. To do it yourself, run `pip install -r requirements.txt` in the new `travelsleuth`
+skill folder.
 
 **With git.** Clone into your agent's skills folder. For Claude Code:
 
 ```bash
-git clone https://github.com/iso2kx/travelsleuth ~/.claude/skills/free-travel-pricing
-pip install -r ~/.claude/skills/free-travel-pricing/requirements.txt
+git clone https://github.com/iso2kx/travelsleuth ~/.claude/skills/travelsleuth
+pip install -r ~/.claude/skills/travelsleuth/requirements.txt
 ```
 
 Then ask, for example:
@@ -387,11 +387,14 @@ The tool uses the first value that it finds:
 
 1. a command-line option, for example `--currency GBP`
 2. an environment variable, for example `FTP_CURRENCY=GBP`
-3. the settings file: `~/.config/free-travel-pricing/settings.json`, or the path in `FTP_SETTINGS`
+3. the settings file: `~/.config/travelsleuth/settings.json`, or the path in `FTP_SETTINGS`
 4. the default: USD, US, 1 adult, economy, airline fares only
 
 `fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too. Before
 25 Dec 2026 they always priced 1 adult in economy, so check the target price of an older fare watch.
+
+The tool had the name free-travel-pricing before version 2.1.0. A settings file saved under that name
+still works.
 
 AI agents and scheduled jobs never see the questions. They use the defaults and print one notice. To
 stop the notice, save a settings file or set `FTP_NO_SETUP=1`.

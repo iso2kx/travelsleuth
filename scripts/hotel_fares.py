@@ -477,7 +477,9 @@ def save_snapshot(payload, path=None):
     """
     import json as _json
     if path is None:
-        d = os.path.join(os.path.expanduser("~"), ".cache", "free-travel-pricing")
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from settings import user_path
+        d = user_path("cache")
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "hotel-fares-snapshots.jsonl")
     rec = dict(payload)

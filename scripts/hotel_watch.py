@@ -40,7 +40,8 @@ says "paid EUR 300".
 Adults and rooms only. Children are not supported.
 
 History: one JSON line per ok check in
-  ~/.local/share/free-travel-pricing/hotel_watch/<hotel>-<city>-<in>-<out>.jsonl
+  ~/.local/share/travelsleuth/hotel_watch/<hotel>-<city>-<in>-<out>.jsonl
+  (a folder under the old name is still used when only it exists: settings.user_path)
   (env FTP_STATE_DIR changes the folder; --file sets the exact file)
 
 CLI:
@@ -65,9 +66,9 @@ from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import fold  # noqa: E402
+from settings import user_path  # noqa: E402
 
-STATE_DIR = os.environ.get("FTP_STATE_DIR") or os.path.join(
-    os.path.expanduser("~"), ".local", "share", "free-travel-pricing", "hotel_watch")
+STATE_DIR = os.environ.get("FTP_STATE_DIR") or user_path("state", "hotel_watch")
 
 ADVICE = "check the same room and cancellation terms before you rebook"
 _STOP = {"hotel", "hotels", "the", "and", "by", "of", "de", "da", "do", "la", "le", "el", "&", "-"}
