@@ -174,7 +174,7 @@ def _main(argv):
                             cabin=a.cabin, bags=a.bags, self_transfer=not a.no_self_transfer, flex=a.flex,
                             ret_flex=a.flex if a.ret else 0)
     except McpError as e:
-        print(f"KIWI ERROR: {e}"); return 2
+        print(f"KIWI ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2
     if a.json:
         print(json.dumps(rows[:a.top], ensure_ascii=False, default=list)); return 0
     print(f"{a.dep}->{a.arr}  Kiwi, {pax}, {a.currency} for the whole party"

@@ -171,7 +171,7 @@ def _main(argv):
         r = wego_flights(a.dep, a.arr, a.date, a.ret, currency=a.currency, site=a.site, adults=a.adults,
                          children=a.children, cabin=a.cabin, direct_only=a.direct_only)
     except McpError as e:
-        print(f"WEGO ERROR: {e}"); return 2
+        print(f"WEGO ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2
     if a.json:
         print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return 0
     print(f"{a.dep}->{a.arr} {a.date}{' / ' + a.ret if a.ret else ''}  Wego ({r['status']}, {r['total']} "

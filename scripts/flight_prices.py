@@ -508,12 +508,13 @@ def _main(argv):
     except SearchBackendError as e:
         # Clean message, not a traceback — and never the words "no fares",
         # which would imply the route is empty when we simply don't know.
-        print("BACKEND FAULT: %s" % e)
-        print("The search did not complete. This is NOT an empty route.")
+        say = sys.stderr if a.json else sys.stdout  # with --json, stdout holds JSON or nothing
+        print("BACKEND FAULT: %s" % e, file=say)
+        print("The search did not complete. This is NOT an empty route.", file=say)
         if not a.flex and not a.json:
             _fallback_print(a, cur)
         else:
-            print("Wait a few minutes and retry.")
+            print("Wait a few minutes and retry.", file=say)
         return 2
 
 
@@ -544,13 +545,13 @@ def _fallback_print(a, cur):
 def _run(a, cur, common):
     if a.flex:
         scan = fares_flex(a.dep, a.arr, a.date, flex=a.flex, **common)
-        if not scan:
+        if not scan and not a.json:
             print("No fares (thin route or rate-limited; retry)."); return 1
         if a.json:
             print(json.dumps({"route": f"{a.dep}->{a.arr}", "flex": a.flex,
                               "by_price": [{"date": d, "price": p} for d, p, _ in scan],
                               "failed_days": fares_flex.failed},
-                             ensure_ascii=False)); return 0
+                             ensure_ascii=False)); return 0 if scan else 1
         print(f"{a.dep}->{a.arr} flex ±{a.flex}d around {a.date}  ({cur}, cheapest day first)")
         for d, p, r in scan:
             star = "  ⭐cheapest" if (d, p, r) == scan[0] else ""
@@ -561,10 +562,10 @@ def _run(a, cur, common):
         return 0
 
     rows = fares(a.dep, a.arr, a.date, **common)
-    if not rows:
+    if not rows and not a.json:
         print("No fares (thin route or rate-limited; retry)."); return 1
     ins = None
-    if a.insight:
+    if a.insight and rows:
         try:
             from gf_page import price_insight, insight_line, history_line
             ins = price_insight(a.dep, a.arr, a.date, a.ret, currency=cur, adults=a.adults,
@@ -577,7 +578,7 @@ def _run(a, cur, common):
                "currency": cur, "count": len(rows), "itineraries": rows[:a.top]}
         if a.insight:
             out["price_insight"] = ins
-        print(json.dumps(out, ensure_ascii=False)); return 0
+        print(json.dumps(out, ensure_ascii=False)); return 0 if rows else 1
 
     if rows[0].get("bags_ignored"):
         print("⚠️ BAGS IGNORED: Google has no checked-bag data on this route - prices EXCLUDE the bag. "

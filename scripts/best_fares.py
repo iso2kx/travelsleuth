@@ -370,7 +370,7 @@ def _main(argv):
     ap.add_argument("--no-skiplagged", action="store_true")
     ap.add_argument("--flex", type=int, default=0, help="find the cheapest day within +/- N days, then search it")
     ap.add_argument("--no-kiwi", action="store_true", help="skip Kiwi (exact child prices, named return legs)")
-    ap.add_argument("--bags", type=int, default=None, help="checked bags per adult: adds Kiwi's fee (one-way)")
+    ap.add_argument("--bags", type=int, default=None, help="checked bags per adult: adds Kiwi's fee (one-way or return)")
     ap.add_argument("--no-cache", action="store_true", help="fresh Google fare (always use for watches)")
     ap.add_argument("--top", type=int, default=12); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -401,9 +401,11 @@ def _main(argv):
                    direct_only=False if a.agencies else a.direct_only,
                    airlines=a.airlines, depart_after=a.depart_after, depart_before=a.depart_before, sort=a.sort,
                    ground=a.ground, kiwi=False if a.no_kiwi else None, wego_budget=a.wego_budget)
+    failed = [n for n, s in r["sources"].items() if not s["ok"] and n != "kiwi_bags"]
+    code = 0 if r["rows"] else 2 if failed else 1  # 2: nothing found, but the search was not complete
     if a.json:
         extra = {"flex_days": flex_days} if flex_days is not None else {}
-        print(json.dumps({**r, **extra, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return 0
+        print(json.dumps({**r, **extra, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return code
     cur, pax = r["currency"], r["pax"]
     party = f"{r['adults']} adult{'s' if r['adults'] > 1 else ''}" + (f" + {r['children']} child" if r["children"] else "")
     print(f"{r['route']} {a.date}{' / ' + a.ret if a.ret else ' one-way'}  ({cur} total for {party}, {r['cabin']}, "
@@ -415,8 +417,9 @@ def _main(argv):
         else:
             print(f"  {name:10} {'FAULT' if s.get('fault') else 'FAIL '} {s['error'][:110]}")
     if not r["rows"]:
-        print("No rows from any source after filters. This is NOT proof the route is empty: "
-              "relax the filters or re-run later."); return 1
+        print((f"No rows, and {', '.join(failed)} failed: the search is not complete. " if failed else
+               "No rows from any source after filters. ")
+              + "This is NOT proof the route is empty: relax the filters or re-run later."); return code
     w = max(18, min(40, max(len(" ".join(m["key"])) for m in r["rows"][:a.top])))
     cols = [s for s in ("google", "kiwi", "skiplagged", "wego") if s in r["sources"]]
     head = {"google": "GOOGLE", "kiwi": "KIWI", "skiplagged": "SKIP", "wego": "WEGO"}

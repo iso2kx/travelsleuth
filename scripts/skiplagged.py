@@ -319,7 +319,7 @@ def _main(argv):
                        max_stops=a.max_stops, hidden=not a.no_hidden,
                        standard=not a.hidden_only, interline=not a.hidden_only)
     except SkiplaggedError as e:
-        print(f"SKIPLAGGED ERROR: {e}"); return 2
+        print(f"SKIPLAGGED ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2
     rows = r["rows"]
     if a.hidden_only:
         rows = [x for x in rows if x["kind"] == "hidden-city"]

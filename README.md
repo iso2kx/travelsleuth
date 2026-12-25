@@ -251,7 +251,7 @@ agency fares too, each with a label, add `--agencies`.
 | Search a return trip | Add the return date after the departure date |
 | Set the travellers | `--adults 2 --children 1` |
 | Find the cheapest day within 3 days | `--flex 3` |
-| See the checked-bag fee for each flight (one-way trips) | `--bags 1` |
+| See the checked-bag fee for each flight | `--bags 1` |
 | Hide connections on separate tickets | `--no-self-transfer` |
 | Get a fast answer without Wego | `--no-wego` |
 
@@ -358,12 +358,14 @@ Flights:
 
 <br>
 
-Most scripts accept `--json`. Then stdout holds the JSON only, and messages go to stderr.
+Most scripts accept `--json`. Then stdout holds the JSON only, and messages go to stderr. When a
+search fails, stdout can be empty.
 
 | Exit code | Meaning |
 |--:|---|
 | `0` | The search completed. For a watch: no alert. |
-| `2` | The input was wrong or a search did not complete. It does not mean that there are no flights or hotels. |
+| `1` | The search completed and found nothing. Some scripts return `0` with an empty list instead. |
+| `2` | The input was wrong, or a source failed and nothing was found. It does not mean that there are no flights or hotels. |
 | `3` | `hotel_watch.py` and `fare_watch.py` only: alert. |
 
 The two watch scripts also return `2` when they find no price. When `trip_planner.py` cannot price a
@@ -387,6 +389,9 @@ The tool uses the first value that it finds:
 2. an environment variable, for example `FTP_CURRENCY=GBP`
 3. the settings file: `~/.config/free-travel-pricing/settings.json`, or the path in `FTP_SETTINGS`
 4. the default: USD, US, 1 adult, economy, airline fares only
+
+`fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too. Before
+25 Dec 2026 they always priced 1 adult in economy, so check the target price of an older fare watch.
 
 AI agents and scheduled jobs never see the questions. They use the defaults and print one notice. To
 stop the notice, save a settings file or set `FTP_NO_SETUP=1`.

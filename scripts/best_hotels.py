@@ -285,18 +285,21 @@ def _main(argv):
                     max_night=a.max_night, near=near, sort=a.sort, confirm=a.confirm,
                     sources=a.sources.split(",") if a.sources else None, private=a.private,
                     property_types=a.type.split(",") if a.type else None)
+    failed = [s for s, v in r["sources"].items() if not v["ok"]]
+    code = 0 if r["rows"] else 2 if failed else 1  # 2: nothing found, but the search was not complete
     if a.json:
-        print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=str)); return 0
+        print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=str)); return code
     cur, n = r["currency"], r["nights"]
     party = f"{r['adults']} adult{'s' if r['adults'] > 1 else ''}" + (f" + {r['children']} child" if r["children"] else "")
     print(f"{r['city']} {r['checkin']} -> {r['checkout']} ({n} night{'s' if n > 1 else ''}, {party}, "
           f"{r['rooms']} room{'s' if r['rooms'] > 1 else ''}; {cur} for the whole stay, sorted by {a.sort})")
     for s, v in r["sources"].items():
         print(f"  {s:10} " + (f"ok   {v['rows']} hotels  {v['secs']}s" if v["ok"] else f"FAIL {v['error'][:110]}"))
-    if not r["rows"] and not any(v["ok"] for v in r["sources"].values()):
-        print("Every source failed: this does NOT mean that there are no hotels. Run it again later."); return 2
+    if not r["rows"] and failed:
+        print(("Every source" if len(failed) == len(r["sources"]) else ", ".join(failed)) + " failed: this does "
+              "NOT mean that there are no hotels. Run it again later."); return code
     if not r["rows"]:
-        print("No hotels from any source after filters. Relax the filters or re-run later."); return 1
+        print("No hotels from any source after filters. Relax the filters or re-run later."); return code
     print(f"\n{'#':>2} {'BEST':>7} {'/NIGHT':>7} {'FROM':10} {'WEGO':>7} {'TRIVAGO':>8} {'SKIP':>9}  {'SCORE':>9}  HOTEL")
     for i, m in enumerate(r["rows"][:a.top], 1):
         p = m["prices"]

@@ -237,7 +237,7 @@ def _main(argv):
             "failed": failed, "origin": a.origin, "date": a.date, "ret": a.ret, "currency": cur,
             "scanned": n, "found": len(rows), "results": rows[:a.top],
         }, ensure_ascii=False))
-        return 0
+        return 0 if rows else 2 if failed else 1
 
     if failed:
         print(f"\n⚠️ {len(failed)} of {n} destinations could NOT be checked (not the same as no flights): "

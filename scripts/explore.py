@@ -78,7 +78,7 @@ def _main(argv):
     if not _has_explore():
         if not os.path.exists(NEW_PY):
             print(f"EXPLORE UNAVAILABLE: no fli>=0.11 venv at {NEW_PY} (see this file's header). "
-                  "Use discover.py instead."); return 2
+                  "Use discover.py instead.", file=sys.stderr if a.json else sys.stdout); return 2
         env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8"}
         return subprocess.call([NEW_PY, os.path.abspath(__file__), *argv], env=env)
     try:
@@ -86,7 +86,8 @@ def _main(argv):
                           stops="nonstop" if a.nonstop else None)
     except Exception as e:
         # Explore refuses ~40% of requests (error 13) in bursts; fli retries 4x first.
-        print(f"EXPLORE FAULT: {type(e).__name__}: {str(e)[:200]} - retry in a minute, or use discover.py")
+        print(f"EXPLORE FAULT: {type(e).__name__}: {str(e)[:200]} - retry in a minute, or use discover.py",
+              file=sys.stderr if a.json else sys.stdout)
         return 2
     if a.max_price is not None:
         rows = [r for r in rows if r["price"] <= a.max_price]

@@ -84,6 +84,7 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
    one empty search; the output says FAULT when this happens, and other sources still answer.
    `scan_legs.py` tells a real empty route from a fault. Exit code 2 means wrong input or a search that
    did not complete, not "nothing found" (the two watch scripts also use it when they find no price).
+   Exit code 1 means that the search completed and found nothing.
    If `trip_planner.py` prints `TOTAL INCOMPLETE`, name the missing parts and do not quote the figure as
    the trip price.
 6. **Prices are totals for the whole party** in the configured currency. Rows marked

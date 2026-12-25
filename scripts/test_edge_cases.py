@@ -159,6 +159,7 @@ def test_hotel_verify_reads_page_text():
     import hotel_verify as V
     tot = lambda p, cur="EUR", **k: [r["total"] for r in V._normalise([{"name": "X", "price": p, **k}], "booking", "Lisbon", 1, cur)]
     assert tot("€ 1.234") == [1234] and tot("US$8", "USD") == [8] and tot("€ 231.50") == [232] and tot("") == []
+    assert tot("1.234") == [1234] and tot(248.39) == [248] and tot(None) == []  # page text, a number from an API, nothing
     assert V._score("1,072 reviews") is None and V._score("3 reviews") is None
     assert V._score("Scored 8,4 | 8,4 | 172 reviews") == 8.4 and V._score("10 | 5 reviews") == 10
     assert V._review_count("8.4 | 1,072 reviews") == 1072
@@ -184,11 +185,12 @@ def test_google_hotels_total_is_the_whole_stay():
     for text, nights, want in (("DEAL €59 €176 total 3 nights with taxes + fees €59 21% less than usual", 3, 176),
                                ("GREAT DEAL €42 38% less than usual", 3, 126), ("€53 €53 €159 Visit site", 3, 159),
                                ("GREAT DEAL €84 31% less than usual", 1, 84), ("CZK\xa01,432 CZK\xa04,297 total 3 nights", 3, 4297),
-                               ("€84 usually €120", 3, 252), ("sold out", 3, None)):
+                               ("€84 usually €120", 3, 252), ("sold out", 3, None),
+                               ("NOMAD 24 Suites €90", 3, 270), ("ASPEN 2 $300", 2, 600)):
         assert G.stay_total(text, nights) == want, (text, G.stay_total(text, nights))
     card = "<div class=uaTTDe><h2 class=BgYkof>{}</h2><a href='/travel/x'></a><b>GREAT DEAL</b><i>{}</i><u>38% less than usual</u></div>"
-    rows = G.parse_cards(card.format("Casa Azul", "€42") + card.format("Pod", "€1"), 3, "EUR")
-    assert [(r["name"], r["price"]) for r in rows] == [("Casa Azul", 126)], rows  # not 4238; €1 a night is junk
+    rows = G.parse_cards(card.format("Casa Azul", "€42") + card.format("Pod", "€1") + card.format("Room $9", "€42"), 3, "EUR")
+    assert [(r["name"], r["price"]) for r in rows] == [("Casa Azul", 126), ("Room $9", 126)], rows  # not 4238; €1 a night is junk
 
     class Client:
         def get(self, url, timeout=0):
@@ -232,8 +234,10 @@ def test_agency_is_never_an_airline():
         assert not first_party(seller_info(code, airline_names=names)), code
     for code, name in (("lufthansa.com", "Lufthansa"), ("worldwide.easyjet.com", "easyJet"), ("norwegian.com", "Norwegian Air Shuttle"),
                        ("bangkokair.com", "Bangkok Airways"), ("ita-airways.com", "ITA Airways"), ("batikair.com.my", "Batik Air Malaysia"),
-                       ("flydubai.com", "flydubai")):
+                       ("flydubai.com", "flydubai"), ("airasia.com-qz", "Thai AirAsia"), ("airasia.com-ak", "Indonesia AirAsia"),
+                       ("vietjetair.com-th", "Thai Vietjet Air")):
         assert first_party(seller_info(code, airline_names=[name])), code
+    assert seller_info("trip.com-sg")["name"] == "Trip.com"  # one market of a listed agency
 
 
 def test_offline_is_not_an_empty_route():
@@ -290,11 +294,11 @@ def test_no_self_transfer_hides_the_probable_ones():
 def test_json_output_is_only_json():
     import best_fares as B
     import hotel_fares as G
-    with patched(B, _google=lambda *a: [_row(["BA3"], 300.0)], _wego=lambda *a: [],
+    with patched(B, _google=lambda *a: [_row(["BA3"], 300.0, direct=True)], _wego=lambda *a: [],
                  cheapest_days=lambda *a, **k: [(IN, None, 300.0, "google")]):
         code, out, _ = run_main(B._main, ["JFK", "LHR", IN, "--flex", "1", "--json"])
         d = json.loads(out)
-        assert code == 0 and d["flex_days"][0]["price"] == 300.0
+        assert code == 0 and d["flex_days"][0]["price"] == 300.0 and len(d["rows"]) == 1
     with patched(G, run=lambda *a, **k: (3, None, [])):
         code, out, err = run_main(G.main, ["Lisbon", IN, OUT, "--json", "--save=" + os.path.join(TMP, "s.jsonl")])
         assert code == 0 and json.loads(out)["hotels"] == [] and "snapshot" in err
@@ -392,7 +396,8 @@ def test_currencies_are_never_relabelled():
     assert C.parse_trivago(both, "EUR")[0]["stay"] == 280
     text = {"accommodations": json.dumps(both)}  # Trivago sends the list as a JSON string, too
     with patched(H, _tv_call=lambda *a: text):
-        assert H.trivago_hotels("Lisbon", IN, OUT, currency="EUR")[0]["total"] == 280
+        for cur in ("EUR", "eur"):
+            assert H.trivago_hotels("Lisbon", IN, OUT, currency=cur)[0]["total"] == 280
 
 
 def test_best_hotels_filters_after_the_live_check():
@@ -463,7 +468,8 @@ def test_checkin_window():
     import hotel_verify as V
     for window, land, want in (("Until 22:00", "23:30", "LOCKOUT"), ("Until 22:00", "18:00", "OK"), ("From 00:00 to 24:00", "02:00", "OK"),
                                ("From 00:00 to 23:59", "23:30", "OK"), ("From 15:00", "23:30", "OK"), ("From 15:00 to 00:00", "23:30", "LOCKOUT"),
-                               ("From 14:00 to 22:00", "20:00", "OK"), ("", "20:00", "?")):
+                               ("From 14:00 to 22:00", "20:00", "OK"), ("", "20:00", "?"), ("Until 02:00", "23:30", "OK"),
+                               ("Check-in until 01:00", "20:00", "OK"), ("Until 02:00", "01:30", "LOCKOUT"), ("Until 00:00", "20:00", "OK")):
         assert V._lockout(window, land) == want, (window, land, V._lockout(window, land))
 
 
@@ -571,6 +577,55 @@ def test_nights_when_the_clocks_change():
     p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env={**os.environ, "TZ": "EST5EDT"},
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert "NIGHTS 3" in p.stdout, (p.stdout, p.stderr[-300:])
+
+
+def test_exit_code_says_if_the_search_was_complete():
+    """0 = found, 1 = complete and nothing found, 2 = not complete. The same with and without --json."""
+    import best_fares as B
+    import best_hotels as BH
+    import discover as D
+    import flight_prices as F
+    import kiwi
+    from _mcp import McpError
+
+    def dead(*a, **k):
+        raise McpError("offline")
+    err = _common.SearchBackendError(13, 94)
+
+    def fault(*a, **k):
+        raise err
+    ok, bad = {"ok": True, "rows": 0, "secs": 1}, {"ok": False, "error": "offline"}
+    hotels = lambda **src: lambda *a, **k: {"city": "X", "checkin": IN, "checkout": OUT, "nights": 3, "adults": 1, "children": 0,
+                                            "rooms": 1, "rows": [], "currency": "USD", "sources": src}
+    for js in ([], ["--json"]):
+        def check(main, argv, want):
+            code, out, _ = run_main(main, argv + js)
+            assert code == want, (main.__module__, js, code, want, out)
+            if js and out.strip():
+                json.loads(out)
+        flight = ["JFK", "LHR", IN]
+        for google, wego, want in ((dead, dead, 2), (lambda *a: [], dead, 2), (lambda *a: [], lambda *a: [], 1),
+                                   (lambda *a: [_row(["BA3"], 300.0, direct=True)], dead, 0)):
+            with patched(B, _google=google, _wego=wego):
+                check(B._main, flight + ["--no-cache"], want)
+        for src, want in (({"wego": bad, "trivago": bad}, 2), ({"wego": bad, "trivago": ok}, 2), ({"wego": ok}, 1)):
+            with patched(BH, best_hotels=hotels(**src)):
+                check(BH._main, ["X", IN, OUT], want)
+        for fares, want in ((fault, 2), (lambda *a, **k: [], 1)):
+            with patched(D, fares=fares):
+                check(D._main, ["LHR", IN, "--dests", "BCN"], want)
+            with patched(F, fares=fares, _fallback_print=lambda *a: None):
+                check(F._main, flight, want)
+        with patched(kiwi, kiwi_flights=dead):
+            check(kiwi._main, flight, 2)
+
+
+def test_cache_leaves_no_temp_files():
+    def locked(*a):
+        raise PermissionError("another run has the file open")
+    with patched(_common.os, replace=locked):
+        _common.cache_set(("locked",), 1)
+    assert not [f for f in os.listdir(_common.CACHE_DIR) if f.endswith(".tmp")]
 
 
 def test_cache_survives_damage():
