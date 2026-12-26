@@ -840,7 +840,6 @@ def test_extra_json_outputs():
 
 
 def test_adaptive_throttle():
-    import time
     from _common import _BASE_GAP_S, _gap, _last_hit
     old_gap, old_last = _gap[0], _last_hit[0]
     try:

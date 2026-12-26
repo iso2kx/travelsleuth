@@ -8,7 +8,6 @@ payload drift is caught here before it reaches a live search.
 
 Run:  python3 test_parser_fixtures.py
 """
-import json
 import os
 import sys
 import traceback

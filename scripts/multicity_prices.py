@@ -15,7 +15,6 @@ Each positional arg is one leg as DEP:ARR:YYYY-MM-DD.
 """
 import os
 import sys
-import time
 
 # PYTHONPATH defence: see fix_path() in _common.py.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

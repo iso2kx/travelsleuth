@@ -232,7 +232,6 @@ def test_single_source_party():
     """Single-source scripts take adults/children/cabin from settings when the flag is not given,
     and a flag still wins. Checks the real argparse of each script, offline."""
     import argparse
-    import importlib
     import json as _json
     import tempfile as _tf
     d = _tf.mkdtemp()
