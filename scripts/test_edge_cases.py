@@ -748,6 +748,33 @@ def test_watch_json_outputs():
         assert j["recorded"] is True and "ALERT" in j["message"]
 
 
+def test_live_fx_with_cache_and_fallback():
+    import urllib.request
+    _common.cache_clear()
+
+    class R:
+        def read(self):
+            return json.dumps({"rates": {"USD": 1, "EUR": 0.5, "GBP": 0.8}}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    with patched(urllib.request, urlopen=lambda *a, **k: R()):
+        rate, src, ts = _common.fx_rate("EUR", fetch=True)
+    assert abs(rate - 2.0) < 1e-9 and src == "live" and ts
+    assert "live" in _common.fx_note("EUR")
+    rate2, src2, _ = _common.fx_rate("EUR")  # served from cache, no network
+    assert src2 == "live" and abs(rate2 - 2.0) < 1e-9
+    _common.cache_clear()
+    with patched(urllib.request, urlopen=lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))):
+        rate3, src3, ts3 = _common.fx_rate("EUR", fetch=True)
+    assert abs(rate3 - 1.08) < 1e-9 and src3 == "approx" and ts3 is None
+    assert "approx" in _common.fx_note("EUR")
+    _common.cache_clear()
+
+
 def test_adaptive_throttle():
     import time
     from _common import _BASE_GAP_S, _gap, _last_hit

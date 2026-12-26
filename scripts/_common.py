@@ -514,11 +514,53 @@ def normalize_currency(code, default=None):
     return c
 
 
-def fx_note(currency):
-    """One-line note naming the currency in play (rough USD anchor), so multi-source
-    summaries never silently mix units."""
+# Live FX (open.er-api.com, no key), cached for 12 h. Off by default so offline runs stay fast and
+# deterministic; set FTP_LIVE_FX=1 to fetch it. Any failure falls back to the static anchors above.
+_FX_URL = "https://open.er-api.com/v6/latest/USD"
+_FX_KEY = ("fx_rates_v1",)
+
+
+def _fx_table(fetch=False, cache_ttl=43200):
+    hit = cache_get(_FX_KEY, ttl=cache_ttl)
+    if isinstance(hit, dict) and isinstance(hit.get("rates"), dict) and hit["rates"]:
+        return hit
+    if not (fetch or os.environ.get("FTP_LIVE_FX", "").lower() in ("1", "true", "yes", "on")):
+        return None
+    try:
+        import urllib.request
+        with urllib.request.urlopen(_FX_URL, timeout=4) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        rates = {k: 1.0 / v for k, v in (data.get("rates") or {}).items()
+                 if isinstance(v, (int, float)) and v > 0}
+        rates["USD"] = 1.0
+        if len(rates) > 1:
+            table = {"rates": rates, "ts": time.time()}
+            cache_set(_FX_KEY, table)
+            return table
+    except Exception:
+        pass
+    return None
+
+
+def fx_rate(currency, fetch=False):
+    """(usd_per_unit, source, timestamp) for a currency. `source` is 'live' (cached fetch),
+    'approx' (static fallback) or None when unknown."""
     currency = normalize_currency(currency)
-    rate = _FALLBACK_TO_USD.get(currency)
+    t = _fx_table(fetch=fetch)
+    if t and currency in t["rates"]:
+        return t["rates"][currency], "live", t.get("ts")
+    r = _FALLBACK_TO_USD.get(currency)
+    return (r, "approx", None) if r else (None, None, None)
+
+
+def fx_note(currency):
+    """One-line note naming the currency in play and a USD anchor (live when FTP_LIVE_FX is on
+    and cached), so multi-source summaries never silently mix units."""
+    currency = normalize_currency(currency)
+    rate, src, ts = fx_rate(currency)
     if rate and currency != "USD":
+        if src == "live" and ts:
+            when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+            return f"All prices in {currency} (~US${rate:.2f} per {currency}, live {when})."
         return f"All prices in {currency} (~US${rate:.2f} per {currency}, approx)."
     return f"All prices in {currency}."

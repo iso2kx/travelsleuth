@@ -400,6 +400,9 @@ The tool uses the first value that it finds:
 3. the settings file: `~/.config/travelsleuth/settings.json`, or the path in `FTP_SETTINGS`
 4. the default: USD, US, 1 adult, economy, airline fares only
 
+Currency notes use a static USD anchor by default. Set `FTP_LIVE_FX=1` to fetch live rates
+(open.er-api.com, cached 12 h, falling back to the static anchor if offline).
+
 `fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too. Before
 25 Dec 2026 they always priced 1 adult in economy, so check the target price of an older fare watch.
 
