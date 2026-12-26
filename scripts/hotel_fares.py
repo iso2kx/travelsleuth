@@ -355,8 +355,11 @@ def fetch(params, location):
 
 def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4, cache_ttl=3600,
         merchants=False, max_workers=6, merchant_retries=1, _page_cache=None):
-    """-> (nights, lowest total or None, rows). An empty list means that Google answered and showed no
-    priced hotel; a request that keeps failing (offline, HTTP 429) raises RuntimeError."""
+    """-> (nights, lowest total, rows). Raises RuntimeError when neither a priced hotel nor a clean
+    answer could be read on any try (offline, HTTP 429, or an empty/blocked results page). An empty
+    page used to read as 'no hotels here'; it is indistinguishable from a block or consent wall.
+    A city with hotels but none priced is reported as this RuntimeError too: we do not quote that
+    silence as a price or as proof that nothing exists."""
     currency = normalize_currency(currency, default="USD")
     nights = check_dates(checkin, checkout, hotel=True)
 
@@ -385,7 +388,13 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
         rows = parse_cards(res.text, nights, currency)
         if rows:
             break
-        backoff(attempt)  # jittered exponential; desyncs concurrent workers
+        if attempt + 1 < tries:
+            backoff(attempt)  # jittered exponential; desyncs concurrent workers
+    if not rows:
+        # Every try came back with a page nobody could price. That is UNKNOWN, not "no hotels":
+        # Google serves a consent wall / thin page under load and the same request works moments later.
+        raise RuntimeError(f"Google Hotels returned no priced hotel for {location!r} on {tries} tries; "
+                           f"retry later. This is NOT proof that no hotel exists.")
 
     rows.sort(key=lambda h: h["price"])
 

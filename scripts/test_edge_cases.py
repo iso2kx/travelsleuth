@@ -552,7 +552,7 @@ def test_google_hotels_retries_and_never_caches_nothing():
     with patched(G, fetch=empty, backoff=lambda *a: None, throttle=lambda *a, **k: None) if hasattr(G, "backoff") else \
             patched(_common, backoff=lambda *a: None):
         for _ in range(2):
-            assert G.run("Lisbon", IN, OUT, currency="EUR", tries=1) == (3, None, [])
+            raises(RuntimeError, G.run, "Lisbon", IN, OUT, currency="EUR", tries=1)
         assert len(calls) == 2, "an empty page must be asked again, not served from the cache"
         with patched(G, fetch=_offline):
             raises(RuntimeError, G.run, "Porto", IN, OUT, currency="EUR", tries=2)
