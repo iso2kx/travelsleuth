@@ -276,6 +276,16 @@ def _main(argv):
     ap.add_argument("--sources", help="comma list: wego,skiplagged,trivago")
     ap.add_argument("--top", type=int, default=15); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.min_review is not None and not 0 <= a.min_review <= 10:
+        ap.error(f"--min-review must be between 0 and 10, got {a.min_review}")
+    if a.min_stars is not None and not 0 <= a.min_stars <= 5:
+        ap.error(f"--min-stars must be between 0 and 5, got {a.min_stars}")
+    if a.max_night is not None and a.max_night < 0:
+        ap.error(f"--max-night must be 0 or more, got {a.max_night}")
+    if a.top < 1:
+        ap.error(f"--top must be 1 or more, got {a.top}")
+    if a.confirm < 0:
+        ap.error(f"--confirm must be 0 or more, got {a.confirm}")
     near = None
     if a.near:
         try:

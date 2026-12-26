@@ -487,6 +487,12 @@ def _main(argv):
     g.add_argument("--exclude-basic-economy", action="store_true")
     g.add_argument("--price-cap", type=int, default=None)
     a = __import__("settings").fill_party(ap.parse_args(argv))
+    if a.max_hours is not None and a.max_hours <= 0:
+        ap.error(f"--max-hours must be more than 0, got {a.max_hours}")
+    if a.top < 1:
+        ap.error(f"--top must be 1 or more, got {a.top}")
+    if a.bags < 0:
+        ap.error(f"--bags must be 0 or more, got {a.bags}")
     cur = normalize_currency(a.currency)
     stops = "nonstop" if a.nonstop else None
     common = dict(ret=a.ret, currency=cur, max_hours=a.max_hours, cabin=a.cabin,

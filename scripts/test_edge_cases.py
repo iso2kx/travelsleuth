@@ -117,7 +117,14 @@ def test_bad_cli_input_is_one_line():
              ["hotel_fares.py", "Lisbon", IN, OUT, "EUR"], ["trip_planner.py", "FRA", f"Lisbon:LIS:{OUT}:{IN}"],
              ["hotel_verify.py", "Lisbon", IN, OUT, "--rooms", "3", "--adults", "2"],
              ["hotel_compare.py", "Lisbon", OUT, IN], ["split_tickets.py", "JFK", "LHR", PAST],
-             ["settings.py", "set", "currency", "EURO"]]
+             ["settings.py", "set", "currency", "EURO"],
+             ["hotel_verify.py", "Lisbon", IN, OUT, "--stars", "0"],
+             ["hotel_verify.py", "Lisbon", IN, OUT, "--min-score", "11"],
+             ["best_fares.py", "JFK", "LHR", IN, "--depart-after", "25"],
+             ["best_fares.py", "JFK", "LHR", IN, "--depart-after", "20", "--depart-before", "8"],
+             ["best_hotels.py", "Lisbon", IN, OUT, "--min-review", "11"],
+             ["hotel_compare.py", "Lisbon", IN, OUT, "--min-review", "-1"],
+             ["flight_prices.py", "JFK", "LHR", IN, "--max-hours", "0"]]
     procs = [(c, subprocess.Popen([sys.executable, "-B", *c], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                   errors="replace")) for c in cases]
@@ -645,6 +652,20 @@ def test_cache_survives_damage():
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
         assert _common.cache_get(("k",)) is None, text
+
+
+def test_depart_hour_and_empty_grid():
+    import best_fares as B
+    import hotel_compare as C
+    assert B._depart_hour("08:30") == 8 and B._depart_hour("2027-03-10T19:25:00") == 19
+    assert B._depart_hour("bad") is None and B._depart_hour(None) is None
+    o = {k: None for k in ("max_stops", "no_self_transfer", "direct_only", "airlines", "depart_before",
+                           "max_hours", "ground")}
+    o.update(direct_only=False, depart_after=8, depart_before=20)
+    row = {"to": "LHR", "stops": 0, "key": ("BA1",), "dur_min": 60}
+    assert B._keep({**row, "depart": "2027-03-10T19:25:00"}, "LHR", o) is True
+    assert B._keep({**row, "depart": "2027-03-10T05:00:00"}, "LHR", o) is False
+    raises(_common.InputError, C.grid, [], os.path.join(_common.tempfile.gettempdir(), "x.jpg"))
 
 
 def main():

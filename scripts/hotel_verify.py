@@ -1835,6 +1835,10 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     currency = normalize_currency(_S.cur(currency))
     nights = check_dates(checkin, checkout, hotel=True)
     check_party(adults, children, rooms)
+    if min_score is not None and not 0 <= float(min_score) <= 10:
+        raise InputError(f"min_score must be between 0 and 10, got {min_score!r}")
+    if stars and any(int(s) < 1 or int(s) > 5 for s in stars):
+        raise InputError(f"stars must be from 1 to 5, got {list(stars)!r}")
     nflt = _build_nflt(private_only, min_score, stars, amenities, nflt_extra)
     port = _port(port)
 
@@ -2101,6 +2105,14 @@ def main(argv):
         stars = [int(x) for x in a.stars.split(",")] if a.stars else None
     except ValueError:
         ap.error(f"--stars must be a list such as 4,5, got {a.stars!r}")
+    if stars and any(not 1 <= s <= 5 for s in stars):
+        ap.error(f"--stars must be star classes from 1 to 5, got {a.stars!r}")
+    if a.min_score is not None and not 0 <= a.min_score <= 10:
+        ap.error(f"--min-score must be between 0 and 10, got {a.min_score!r}")
+    if a.max_km is not None and a.max_km < 0:
+        ap.error(f"--max-km must be 0 or more, got {a.max_km!r}")
+    if a.top < 1:
+        ap.error(f"--top must be 1 or more, got {a.top!r}")
     amenities = [x for x in a.amenities.split(",")] if a.amenities else None
     res = verify(a.city, a.checkin, a.checkout, a.currency, a.private, a.port,
                  adults=a.adults, rooms=a.rooms, children=a.children,

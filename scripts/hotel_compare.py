@@ -42,7 +42,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import check_dates, check_party, fold, parse_amount as _num, run_cli  # noqa: E402
+from _common import InputError, check_dates, check_party, fold, parse_amount as _num, run_cli  # noqa: E402
 
 UA = {"User-Agent": "travelsleuth/1.0"}
 CELL_W, PHOTO_H, TEXT_H, COLS = 420, 280, 92, 4
@@ -245,6 +245,8 @@ def grid(rows, out, fetch=_fetch_image):
     When any row was checked for guest photos (--guest-photos), every cell gets a strip of up to
     3 guest photos under its main photo, so all cells stay the same size."""
     from PIL import Image, ImageDraw
+    if not rows:
+        raise InputError("no hotels to draw")
     n = len(rows)
     cols = min(COLS, n) or 1
     nrows = (n + cols - 1) // cols
@@ -373,6 +375,12 @@ def main(argv=None):
     ap.add_argument("--out", default=None)
     ap.add_argument("--json", action="store_true")
     a = S.fill_party(ap.parse_args(argv))
+    if not 0 <= a.min_review <= 10:
+        ap.error(f"--min-review must be between 0 and 10, got {a.min_review}")
+    if a.max_stay is not None and a.max_stay < 0:
+        ap.error(f"--max-stay must be 0 or more, got {a.max_stay}")
+    if a.top < 1:
+        ap.error(f"--top must be 1 or more, got {a.top}")
     if a.dealbreakers or a.guest_photos:
         err = too_many(a.top, True, a.force)          # refuse before any network call
         if err:

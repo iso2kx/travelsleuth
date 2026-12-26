@@ -167,15 +167,22 @@ def _keep(r, arr, o):
         if not all(c in o["airlines"] for c in codes):
             return False
     if o["depart_after"] is not None or o["depart_before"] is not None:
-        try:
-            h = int(str(r.get("depart"))[:2])
-        except ValueError:
-            return True
+        h = _depart_hour(r.get("depart"))
+        if h is None:
+            return True  # time unknown: cannot filter it out
         if o["depart_after"] is not None and h < o["depart_after"]:
             return False
         if o["depart_before"] is not None and h >= o["depart_before"]:
             return False
     return True
+
+
+def _depart_hour(value):
+    """Hour 0-23 from '08:30' or an ISO datetime ('2027-03-10T08:30:00'); None when unreadable.
+    Slicing the first two characters of an ISO string read the YEAR (20) as the hour."""
+    import re as _re
+    m = _re.search(r"(?:^|[T\s])([01]?\d|2[0-3]):[0-5]\d", str(value or ""))
+    return int(m.group(1)) if m else None
 
 
 def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=None, children=None,
@@ -382,6 +389,16 @@ def _main(argv):
     ap.add_argument("--no-cache", action="store_true", help="fresh Google fare (always use for watches)")
     ap.add_argument("--top", type=int, default=12); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.depart_after is not None and not 0 <= a.depart_after <= 23:
+        ap.error(f"--depart-after must be an hour 0-23, got {a.depart_after}")
+    if a.depart_before is not None and not 1 <= a.depart_before <= 24:
+        ap.error(f"--depart-before must be an hour 1-24, got {a.depart_before}")
+    if a.depart_after is not None and a.depart_before is not None and a.depart_after >= a.depart_before:
+        ap.error("--depart-after must be earlier than --depart-before")
+    if a.max_hours is not None and a.max_hours <= 0:
+        ap.error(f"--max-hours must be more than 0, got {a.max_hours}")
+    if a.top < 1:
+        ap.error(f"--top must be 1 or more, got {a.top}")
     flex_days = None
     if a.flex:
         say = (lambda *x: print(*x, file=sys.stderr)) if a.json else print  # stdout stays valid JSON
