@@ -52,9 +52,8 @@ def _km(a, b):
     return 6371 * 2 * math.asin(math.sqrt(h))
 
 
-def same_hotel(a, b, city_words=frozenset()):
-    """Name tokens overlap >= 75% (city words ignored); if both have coordinates they must be < 400 m apart."""
-    A, B = _toks(a["name"]) - city_words, _toks(b["name"]) - city_words
+def _same_tokens(A, B, a, b):
+    """same_hotel over precomputed token sets (city words already removed)."""
     if not A or not B:
         return False
     if min(len(A), len(B)) == 1 and A != B:
@@ -65,14 +64,20 @@ def same_hotel(a, b, city_words=frozenset()):
     return d is None or d < 0.4
 
 
+def same_hotel(a, b, city_words=frozenset()):
+    """Name tokens overlap >= 75% (city words ignored); if both have coordinates they must be < 400 m apart."""
+    return _same_tokens(_toks(a["name"]) - city_words, _toks(b["name"]) - city_words, a, b)
+
+
 def merge(rows_by_source, city=""):
     cw = frozenset(_toks(city))
     groups = []
     for src in ("wego", "trivago", "skiplagged"):  # wego first: it has coordinates, scores and types
         for r in rows_by_source.get(src, []):
-            g = next((g for g in groups if same_hotel(g["rep"], r, cw)), None)
+            rt = _toks(r["name"]) - cw           # tokenise each row once, not once per group compared
+            g = next((g for g in groups if _same_tokens(g["toks"], rt, g["rep"], r)), None)
             if g is None:
-                g = {"rep": dict(r), "prices": {}, "links": {}, "notes": {}, "ids": {}}
+                g = {"rep": dict(r), "toks": rt, "prices": {}, "links": {}, "notes": {}, "ids": {}}
                 groups.append(g)
             rep = g["rep"]
             for k in ("lat", "lon", "score", "reviews", "stars", "type", "area", "km_centre"):
@@ -94,6 +99,7 @@ def merge(rows_by_source, city=""):
         pool = taxed or g["prices"]
         src, best = min(pool.items(), key=lambda kv: kv[1])
         rep = g.pop("rep")
+        g.pop("toks", None)  # internal: never part of the returned row
         out.append({**{k: rep.get(k) for k in ("name", "lat", "lon", "score", "reviews", "stars", "type", "area",
                                                "km_centre")}, **g, "best": best, "best_source": src,
                     "tax_known": bool(taxed)})

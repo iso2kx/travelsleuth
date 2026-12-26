@@ -19,6 +19,7 @@ import tempfile
 import threading
 import re
 import unicodedata
+import functools
 from datetime import date, timedelta
 
 
@@ -137,8 +138,14 @@ def run_cli(main, argv=None):
 
 # ---- text helpers -----------------------------------------------------------
 def fold(s):
-    """Lower case without accents ('Hôtel Méridien' -> 'hotel meridien')."""
-    s = unicodedata.normalize("NFKD", s or "")
+    """Lower case without accents ('Hôtel Méridien' -> 'hotel meridien'). Cached: hotel/flight name
+    matching folds the same handful of names thousands of times."""
+    return _fold_cached(str(s or ""))
+
+
+@functools.lru_cache(maxsize=8192)
+def _fold_cached(s):
+    s = unicodedata.normalize("NFKD", s)
     return "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
 
 
