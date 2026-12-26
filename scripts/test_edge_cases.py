@@ -153,6 +153,9 @@ def test_one_price_parser():
         for s, want in cases.items():
             assert parse(s) == want, (parse.__module__, s, parse(s), want)
     assert _common.parse_amount("KWD 12.345", "KWD") == 12.345 and _common.parse_amount("12.345", "EUR") == 12345
+    # a space separates numbers unless it groups proper 3-digit thousands
+    assert _common.parse_amount("GREAT DEAL 42 38% less than usual") == 42
+    assert _common.parse_amount("US$ 42 38") == 42 and _common.parse_amount("2 345 kr") == 2345
 
 
 def test_hotel_verify_reads_page_text():
@@ -165,6 +168,7 @@ def test_hotel_verify_reads_page_text():
     assert V._review_count("8.4 | 1,072 reviews") == 1072
     assert V._km("2.5 km from centre") == 2.5 and V._km("800 m from centre") == 0.8 and V._km("0.5 miles from downtown") == 0.8
     assert V._km("1,2 km") == 1.2 and V._km("1,200 m") == 1.2 and V._km("") is None
+    assert V._km("1,200 km from centre") == 1200.0  # thousands, not 1.2 km
     for u in ("2-Bedroom Apartment", "3-Bed Apartment", "Two-Bedroom Villa"):
         assert V._room_type(u) == "private", u
     for u in ("8-Bed Mixed Dormitory", "Bed in 6-Bed Room", "6-Bed Female Room"):
@@ -174,7 +178,8 @@ def test_hotel_verify_reads_page_text():
 def test_google_hotels_currencies():
     import re
     import hotel_fares as G
-    for text, want in (("PLN 1,345", 1345), ("CZK2,100", 2100), ("HUF 45,000", 45000), ("SAR 310", 310), ("€95.", 95)):
+    for text, want in (("PLN 1,345", 1345), ("CZK2,100", 2100), ("HUF 45,000", 45000), ("SAR 310", 310), ("€95.", 95),
+                       ("€1.033,50", 1033.5), ("$1,234.50", 1234.5)):
         m = re.search(G._CUR_RE, text)
         assert m and G._price(m.group(1)) == want, text
 

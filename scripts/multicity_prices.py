@@ -21,7 +21,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
 from _common import (fix_path, airline_name, airports, check_dates, install_fli_error_detection,  # noqa: E402
-                     InputError, SearchBackendError, SearchUnavailable, run_cli)
+                     InputError, SearchBackendError, SearchUnavailable, backoff, run_cli, throttle)
 
 fix_path()
 
@@ -65,6 +65,7 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
     )
     err = None
     for i in range(retries):
+        throttle()  # same process-wide pacing as flight_prices: rapid Google hits return empty
         try:
             res = SearchFlights().search(flt, currency=currency)
             if res:
@@ -76,8 +77,10 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
             err = SearchUnavailable(e)
         if err:
             print("  retry:", str(err)[:100], file=sys.stderr)
+            if not getattr(err, "retryable", True):
+                break  # a request error will fail identically on every retry
         if i < retries - 1:
-            time.sleep(5)
+            backoff(i)  # jittered exponential instead of a fixed 5 s sleep
     if err:
         raise err
     return None

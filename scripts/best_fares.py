@@ -114,13 +114,21 @@ def _kiwi(dep, arr, date, ret, o):
     from kiwi import kiwi_flights
     kw = dict(currency=o["currency"], adults=o["adults"], children=o["children"], cabin=o["cabin"])
     # no bags here: keeps prices comparable; bag_fees() adds the fee
-    rows = kiwi_flights(dep, arr, date, ret, **kw)
-    # Kiwi rows carry no self-transfer flag. A second search with self-transfer OFF tells us which
-    # itineraries are protected (one ticket / airline-protected); anything only in the first is separate tickets.
-    try:
-        prot_rows = kiwi_flights(dep, arr, date, ret, self_transfer=False, **kw)
-    except Exception:
-        prot_rows = None
+    # Both searches are independent: run them together (McpClient paces the starts, and the two
+    # round-trips overlap instead of adding up).
+    def protected():
+        # Kiwi rows carry no self-transfer flag. A second search with self-transfer OFF tells us which
+        # itineraries are protected (one ticket / airline-protected); anything only in the first is
+        # separate tickets.
+        try:
+            return kiwi_flights(dep, arr, date, ret, self_transfer=False, **kw)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_prot = ex.submit(protected)
+        rows = kiwi_flights(dep, arr, date, ret, **kw)
+        prot_rows = f_prot.result()
     protected = {r["key"] for r in prot_rows or []}
     # The protected search returns only 15 rows (cheapest first). A row missing from it is separate
     # tickets only if it costs no more than the dearest protected row returned; dearer rows may simply
@@ -206,7 +214,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
     if wego:
         jobs["wego"] = _wego
     status, results = {}, {}
-    with ThreadPoolExecutor(max_workers=len(jobs) + 1) as ex:
+    with ThreadPoolExecutor(max_workers=len(jobs) + 2) as ex:
         def _timed(fn, *args, **kw):
             t0 = time.time()
             return fn(*args, **kw), round(time.time() - t0, 1)

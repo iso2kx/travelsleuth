@@ -129,11 +129,17 @@ def bag_fees(dep, arr, date, ret=None, *, bags=1, currency=None, adults=1, child
     Works for one-way and return trips; the fee covers every traveller and both directions."""
     currency = _cur(currency)
     kw = dict(currency=currency, adults=adults, children=children, cabin=cabin)
+    from concurrent.futures import ThreadPoolExecutor
+    # The two searches are independent: run them concurrently (the shared client paces the starts).
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_base = ex.submit(kiwi_flights, dep, arr, date, ret, **kw)
+        f_bags = ex.submit(kiwi_flights, dep, arr, date, ret, bags=bags, **kw)
+        base_rows, bag_rows = f_base.result(), f_bags.result()
     base = {}
-    for r in kiwi_flights(dep, arr, date, ret, **kw):
+    for r in base_rows:
         base.setdefault(r["key"], r)
     out = {}
-    for r in kiwi_flights(dep, arr, date, ret, bags=bags, **kw):
+    for r in bag_rows:
         b = base.get(r["key"])
         if b and r["key"] not in out:
             out[r["key"]] = {"base": b["price"], "with_bags": r["price"],

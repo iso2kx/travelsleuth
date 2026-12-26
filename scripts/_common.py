@@ -148,8 +148,11 @@ _THREE_DECIMALS = {"KWD", "BHD", "OMR", "JOD", "TND", "LYD", "IQD"}
 def parse_amount(s, currency=None):
     """Price text -> float, for '1,033', '1,033.50', European '1.033' / '1.033,50', Swiss "1'033" and
     '2 345 kr'. None when there is no number. `currency` matters only for currencies with three
-    decimals: '12.345' is 12.345 in KWD and 12345 elsewhere."""
-    m = re.search(r"\d[\d.,'\u2019\s\u00a0\u202f]*", str(s or ""))
+    decimals: '12.345' is 12.345 in KWD and 12345 elsewhere.
+
+    A space is only a thousands separator between proper 3-digit groups: '2 345 kr' is 2345, while
+    '42 38% less than usual' is 42, never 4238 (two separate numbers in one string)."""
+    m = re.search(r"\d(?:[\d.,'\u2019]|[\s\u00a0\u202f](?=\d{3}(?!\d)))*", str(s or ""))
     if not m:
         return None
     t = re.sub(r"['\u2019\s\u00a0\u202f]", "", m.group(0)).rstrip(".,")

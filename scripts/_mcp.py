@@ -41,7 +41,9 @@ class McpClient:
     def __init__(self, url, *, min_gap=1.0, timeout=90):
         self.url, self.min_gap, self.timeout = url, min_gap, timeout
         self.sid, self._last, self._id, self._ready = None, 0.0, 0, False
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()      # pacing (min_gap between requests)
+        self._id_lock = threading.Lock()   # request ids are unique even with parallel callers
+        self._init_lock = threading.Lock() # initialize once, not once per thread
 
     def _post(self, payload, timeout=None):
         with self._lock:  # threads that share a client still keep min_gap between calls
@@ -71,21 +73,26 @@ class McpClient:
     def _init(self):
         if self._ready:
             return
-        self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-            "protocolVersion": PROTO, "capabilities": {},
-            "clientInfo": {"name": "travelsleuth", "version": "2.1.0"}}})
-        if self.sid:
-            try:
-                self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            except (McpError, ValueError):
-                pass
-        self._ready = True
+        with self._init_lock:
+            if self._ready:
+                return
+            self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": PROTO, "capabilities": {},
+                "clientInfo": {"name": "travelsleuth", "version": "2.1.0"}}})
+            if self.sid:
+                try:
+                    self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                except (McpError, ValueError):
+                    pass
+            self._ready = True
 
     def call(self, tool, args, timeout=None):
         """Return the tool's structured result (dict). Raises McpError."""
         self._init()
-        self._id += 1
-        msg = self._post({"jsonrpc": "2.0", "id": self._id, "method": "tools/call",
+        with self._id_lock:
+            self._id += 1
+            rid = self._id
+        msg = self._post({"jsonrpc": "2.0", "id": rid, "method": "tools/call",
                           "params": {"name": tool, "arguments": args}}, timeout)
         if "error" in msg:
             raise McpError(f"{tool}: {str(msg['error'])[:300]}")

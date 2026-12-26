@@ -72,12 +72,12 @@ The CLI now prints a loud warning when adults>1, and --json reports
 "adults_applied": false. For genuine multi-occupancy pricing use
 hotel_verify.py (live Booking.com), which takes real occupancy params.
 """
-import sys, os, re, time, base64
+import sys, os, re, time, base64, threading
 from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, backoff, cache_get, cache_set, check_dates, normalize_currency,  # noqa: E402
-                     run_cli, throttle)
+                     parse_amount, run_cli, throttle)
 
 
 # ---- ts= protobuf builder (Google Hotels current schema) --------------------
@@ -123,6 +123,18 @@ JUNK = ("copyright", "spdx-license", "closure library", "license-identifier")
 # newest Chrome (a pinned version like "chrome_131" silently fell back to 'random' in primp 1.3).
 _IMPERSONATE = "chrome"
 
+# One primp client per thread: creating one per request paid a fresh TLS/HTTP setup on every call.
+# primp clients are not documented thread-safe, so a thread-local keeps parallel workers isolated.
+_http_local = threading.local()
+
+
+def _http_client():
+    c = getattr(_http_local, "client", None)
+    if c is None:
+        import primp
+        c = _http_local.client = primp.Client(impersonate=_IMPERSONATE)
+    return c
+
 # ONE currency-aware price regex, shared by the card parser AND the merchant
 # scraper. These were previously two divergent copies and the card one lacked
 # CNY — so a Google response rendered in CNY parsed ZERO prices and every card
@@ -134,12 +146,10 @@ _CUR_RE = (r"(?:[€£$¥₹₩฿₫₱₪₺]|(?<![A-Za-z])(?:USD|EUR|GBP|SGD|
            r"COP|PEN|UYU|CRC|DOP|RM|Rp)\s?)\s*([0-9][0-9,.]*)")
 
 
-def _price(text):
-    """Digits matched by _CUR_RE -> float. The page is requested in English (hl=en): ',' = thousands."""
-    try:
-        return float(text.rstrip(".,").replace(",", ""))
-    except ValueError:
-        return None
+def _price(text, currency=None):
+    """Digits matched by _CUR_RE -> float via the one shared parser (handles '1,345', '1.333,50',
+    three-decimal currencies). The page is requested in English, but formats vary by currency."""
+    return parse_amount(text, currency)
 
 # Absolute price floors are currency-blind: a legitimate USD 7/nt budget room on
 # a 1-night query totals 9 and used to be dropped by a flat `price < 10`. These
@@ -152,7 +162,7 @@ _MIN_PER_NIGHT_DEFAULT = 2  # USD/EUR/GBP/SGD/AUD/CAD/CHF... tier
 
 
 
-def stay_total(text, nights):
+def stay_total(text, nights, currency=None):
     """The WHOLE-STAY price in the text of a hotel card or a seller row, or None.
 
     Google leads with the price per NIGHT and shows the stay total after it, or not at all (three
@@ -163,8 +173,8 @@ def stay_total(text, nights):
     """
     m = re.search(_CUR_RE + r"\s*total\b", text)
     if m:
-        return _price(m.group(1))
-    vals = [v for v in map(_price, re.findall(_CUR_RE, text)) if v]
+        return _price(m.group(1), currency)
+    vals = [v for v in (_price(x, currency) for x in re.findall(_CUR_RE, text)) if v]
     if not vals:
         return None
     stay = vals[0] * nights
@@ -184,7 +194,7 @@ def parse_cards(html, nights, currency):
         # the separator matters: without it "€42" + "38% less than usual" reads as €4238
         txt = c.text(separator=" ", strip=True)
         nmatch = re.search(r"(\d+)\s*night", txt)  # sanity: is the card for our night count?
-        price = stay_total(txt.replace(nm, " ", 1), nights)  # without the name: it can hold "PEN 2" or "$1"
+        price = stay_total(txt.replace(nm, " ", 1), nights, currency)  # without the name: it can hold "PEN 2" or "$1"
         if price is None or price < floor:  # currency-aware floor per night, NOT a flat `< 10`
             continue
         rating = None
@@ -263,8 +273,7 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
         return _page_cache[url]
 
     if client is None:
-        import primp
-        client = primp.Client(impersonate=_IMPERSONATE)
+        client = _http_client()
 
     result = {"status": "error", "offers": []}
     for attempt in range(max(1, int(retries) + 1)):
@@ -330,7 +339,6 @@ def fetch(params, location):
 
     Adds gl=<your country> so the sellers and prices are for
     your own market (settings.py "country"), not the server's guess."""
-    import primp
     try:
         import settings as S
         params = {"gl": (S.get("country") or "US").lower(), **params}
@@ -339,7 +347,7 @@ def fetch(params, location):
     if not location:
         raise InputError("No location provided for hotel search.")
     slug = location.strip().replace(" ", "+").lower()
-    res = primp.Client(impersonate=_IMPERSONATE).get(f"https://www.google.com/travel/hotels/{slug}", params=params)
+    res = _http_client().get(f"https://www.google.com/travel/hotels/{slug}", params=params)
     if res.status_code != 200:
         raise RuntimeError(f"Google Hotels returned HTTP {res.status_code}")
     return res
@@ -386,15 +394,13 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
     # that produced them — hence enriching here rather than lazily on read.
     # PARALLEL: measured 2.3x faster than serial (6 fetches 3.8s -> 1.6s).
     if merchants and rows:
-        import primp
         from concurrent.futures import ThreadPoolExecutor
         targets = rows[:int(limit)]
         page_cache = {} if _page_cache is None else _page_cache
 
         def _enrich(h):
-            # primp clients are not documented thread-safe: one per worker.
-            cl = primp.Client(impersonate=_IMPERSONATE)
-            return h, fetch_offers(h.get("url"), client=cl, retries=merchant_retries,
+            # thread-local client: reused across hotels this worker handles, isolated per thread
+            return h, fetch_offers(h.get("url"), client=_http_client(), retries=merchant_retries,
                                    _page_cache=page_cache, nights=nights)
 
         workers = max(1, min(int(max_workers), len(targets)))

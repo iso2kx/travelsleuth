@@ -109,19 +109,22 @@ def same_hotel(a, b, city=""):
 
 
 def add_hotelist(rows, city):
-    """Best-effort: match each row to a Hotelist hotel by name; add sub-ratings, pros/cons, photo."""
+    """Best-effort: match each row to a Hotelist hotel by name; add sub-ratings, pros/cons, photo.
+    The lookups are independent, so they run in parallel (up to 8 at once)."""
     import hotelist
-    for r in rows:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(r):
         try:
             h = hotelist.call("get_hotel", {"hotel": r["name"], "city": city})
         except SystemExit:
-            continue  # not on Hotelist, or the daily limit is used up
+            return r  # not on Hotelist, or the daily limit is used up
         except Exception:
-            continue
+            return r
         if not isinstance(h, dict) or not h.get("name"):
-            continue
+            return r
         if not same_hotel(r["name"], h["name"], city):
-            continue  # Hotelist answered with a different hotel: never attach its ratings
+            return r  # Hotelist answered with a different hotel: never attach its ratings
         r["hotelist"] = {
             "ai_rating": h.get("ai_rating"),
             "breakdown": h.get("rating_breakdown"),
@@ -131,7 +134,12 @@ def add_hotelist(rows, city):
         }
         if h.get("photo"):
             r["photo2"] = h["photo"]
-    return rows
+        return r
+
+    if len(rows) < 2:
+        return [one(r) for r in rows]
+    with ThreadPoolExecutor(max_workers=min(8, len(rows))) as ex:
+        return list(ex.map(one, rows))
 
 
 def _fetch_image(url):
@@ -161,21 +169,54 @@ def _font(size):
     return ImageFont.load_default()
 
 
-def _guest_strip(canvas, d, r, x, y, fetch, font):
+def _guest_pics(r):
+    """The ordered guest-photo candidates for a row: one photo per review first, then the extra
+    photos of the same reviews."""
+    gp = (r.get("review_check") or {}).get("guest_photos") or []
+    return [(g["url"], g) for g in gp] + [(u, g) for g in gp for u in g.get("more_urls") or []]
+
+
+def _prefetch_images(rows, fetch, workers=8):
+    """Download every image the grid will use in parallel (one thread pool, images only).
+    Returns {url: image}; a URL that fails is absent (the caller shows its normal fallback)."""
+    from concurrent.futures import ThreadPoolExecutor
+    urls = []
+    for r in rows:
+        for u in (r.get("photo2"), r.get("photo")):
+            if u:
+                urls.append(u)
+        urls += [u for u, _g in _guest_pics(r)[:3]]
+    urls = list(dict.fromkeys(urls))
+    out = {}
+    if not urls:
+        return out
+
+    def one(u):
+        try:
+            return u, fetch(u)
+        except Exception:
+            return u, None
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(urls))) as ex:
+        for u, img in ex.map(one, urls):
+            if img is not None:
+                out[u] = img
+    return out
+
+
+def _guest_strip(canvas, d, r, x, y, images, font):
     """Up to 3 guest photos side by side in the GUEST_H strip at (x, y), each marked 'guest'.
     One photo per review first; when fewer than 3 reviews have photos, more photos of the same
     reviews fill the empty places."""
-    gp = (r.get("review_check") or {}).get("guest_photos") or []
     gap, n = 4, 3
     tw, th = (CELL_W - 6 - gap * (n - 1)) // n, GUEST_H - 6
-    pics = [(g["url"], g) for g in gp] + [(u, g) for g in gp for u in g.get("more_urls") or []]
+    pics = _guest_pics(r)
     shown = 0
     for url, g in pics:
         if shown >= n:
             break
-        try:
-            img = fetch(url)
-        except Exception:
+        img = images.get(url)
+        if img is None:
             continue
         gx = x + 3 + shown * (tw + gap)
         canvas.paste(_fit(img, tw, th), (gx, y + 3))
@@ -214,16 +255,10 @@ def grid(rows, out, fetch=_fetch_image):
     canvas = Image.new("RGB", (W, H), (255, 255, 255))
     d = ImageDraw.Draw(canvas)
     big, small, badge, tiny = _font(17), _font(14), _font(22), _font(12)
+    images = _prefetch_images(rows, fetch)  # parallel downloads; drawing below stays sequential
     for i, r in enumerate(rows):
         x, y = (i % cols) * CELL_W, (i // cols) * cell_h
-        img = None
-        for u in (r.get("photo2"), r.get("photo")):
-            if u:
-                try:
-                    img = fetch(u)
-                    break
-                except Exception:
-                    pass
+        img = next((images[u] for u in (r.get("photo2"), r.get("photo")) if u and images.get(u)), None)
         if img is not None:
             canvas.paste(_fit(img, CELL_W - 6, PHOTO_H - 6), (x + 3, y + 3))
         else:
@@ -232,7 +267,7 @@ def grid(rows, out, fetch=_fetch_image):
         d.rectangle([x + 3, y + 3, x + 43, y + 37], fill=(20, 20, 20))
         d.text((x + 12, y + 7), str(i + 1), fill=(255, 255, 255), font=badge)
         if guest:
-            _guest_strip(canvas, d, r, x, y + PHOTO_H, fetch, tiny)
+            _guest_strip(canvas, d, r, x, y + PHOTO_H, images, tiny)
         ty = y + PHOTO_H + gh + 4
         name = _short(r["name"], 40)
         d.text((x + 8, ty), name, fill=(0, 0, 0), font=big)
@@ -435,7 +470,9 @@ def _selftest():
     im2 = Image.open(out2)
     assert im2.size == (2 * CELL_W, PHOTO_H + GUEST_H + TEXT_H), im2.size
     assert not im2.info.get("exif") and im2.format == "JPEG"
-    assert [u for u in seen if u.startswith("g")] == ["g0", "g1", "g2"]       # max 3 guest photos, in order
+    # max 3 guest photos; downloads are parallel, display order is the ordered selection below
+    assert sorted(u for u in seen if u.startswith("g")) == ["g0", "g1", "g2"]
+    assert [u for u, _g in _guest_pics(rows2[0])[:3]] == ["g0", "g1", "g2"]
     tw = (CELL_W - 6 - 8) // 3
     for k, c in enumerate(((200, 40, 40), (40, 200, 40), (40, 40, 200))):    # 3 thumbnails side by side
         px = im2.convert("RGB").getpixel((3 + k * (tw + 4) + tw // 2, PHOTO_H + 20))
@@ -454,7 +491,8 @@ def _selftest():
     one = [dict(rows[0], review_check={"guest_photos": [
         {"url": "g0", "more_urls": ["g1", "g2", "g9"], "rating": 9.5, "date": "2026-12-13", "text": "", "more": 3}]})]
     grid(one, out2, fetch=fake2)
-    assert [u for u in seen if u.startswith("g")] == ["g0", "g1", "g2"], seen
+    assert sorted(u for u in seen if u.startswith("g")) == ["g0", "g1", "g2"], seen
+    assert [u for u, _g in _guest_pics(one[0])[:3]] == ["g0", "g1", "g2"]
     assert Image.open(out2).size == (CELL_W, PHOTO_H + GUEST_H + TEXT_H)
 
     # F2: the matched name is shown when it differs from the row's name (text and grid)

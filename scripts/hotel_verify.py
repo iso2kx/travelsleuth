@@ -1233,8 +1233,14 @@ def _km(t):
     if not m:
         return None
     n, unit = m.group(1).rstrip(".,"), m.group(2).lower()
-    # metres and feet are whole numbers ("1,200 m"); in km and miles a comma is a decimal one ("1,2 km")
-    n = re.sub(r"[.,]", "", n) if unit in ("m", "ft", "feet") else n.replace(",", ".")
+    # metres and feet are whole numbers ("1,200 m"); in km and miles a comma is a decimal one
+    # ("1,2 km") unless it groups thousands ("1,200 km") — never turn 1200 km into 1.2 km.
+    if unit in ("m", "ft", "feet"):
+        n = re.sub(r"[.,]", "", n)
+    elif re.fullmatch(r"\d{1,3}(?:,\d{3})+", n):
+        n = n.replace(",", "")
+    else:
+        n = n.replace(",", ".")
     return round(float(n) * _UNIT_KM[unit], 2) if n.count(".") < 2 else None
 
 
