@@ -156,6 +156,7 @@ def test_one_price_parser():
     # a space separates numbers unless it groups proper 3-digit thousands
     assert _common.parse_amount("GREAT DEAL 42 38% less than usual") == 42
     assert _common.parse_amount("US$ 42 38") == 42 and _common.parse_amount("2 345 kr") == 2345
+    assert _common.parse_amount("0,500", "EUR") == 0.5 and _common.parse_amount("1,033", "EUR") == 1033
 
 
 def test_hotel_verify_reads_page_text():
@@ -166,9 +167,12 @@ def test_hotel_verify_reads_page_text():
     assert V._score("1,072 reviews") is None and V._score("3 reviews") is None
     assert V._score("Scored 8,4 | 8,4 | 172 reviews") == 8.4 and V._score("10 | 5 reviews") == 10
     assert V._review_count("8.4 | 1,072 reviews") == 1072
+    assert V._score("1.2K reviews") is None and V._score("Scored 8.4 | 1.2K reviews") == 8.4
+    assert V._review_count("1.2K reviews") == 1200 and V._review_count("12K reviews") == 12000
     assert V._km("2.5 km from centre") == 2.5 and V._km("800 m from centre") == 0.8 and V._km("0.5 miles from downtown") == 0.8
     assert V._km("1,2 km") == 1.2 and V._km("1,200 m") == 1.2 and V._km("") is None
     assert V._km("1,200 km from centre") == 1200.0  # thousands, not 1.2 km
+    assert V._km("1 200 km") == 1200.0 and V._km("1\u202f200 km") == 1200.0
     for u in ("2-Bedroom Apartment", "3-Bed Apartment", "Two-Bedroom Villa"):
         assert V._room_type(u) == "private", u
     for u in ("8-Bed Mixed Dormitory", "Bed in 6-Bed Room", "6-Bed Female Room"):

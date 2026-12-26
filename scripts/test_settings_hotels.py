@@ -117,7 +117,8 @@ def test_room_kind():
     import hotels as H
     for n in ("Dormitory", "Bed in 6-Bed Mixed Dormitory Room", "Capsule (Male Only)", "Female-only Pod", "Shared Room"):
         assert H.room_kind(n) == "shared", n
-    for n in ("Double Room with Private Bathroom", "Standard Twin", "Deluxe King Suite", "Superior Double"):
+    for n in ("Double Room with Private Bathroom", "Standard Twin", "Deluxe King Suite", "Superior Double",
+              "Double Room with Shared Bathroom", "Twin Room with Shared Toilet", "Studio with Shared Kitchen"):
         assert H.room_kind(n) == "private", n
     print("ok test_room_kind")
 

@@ -166,7 +166,9 @@ def parse_amount(s, currency=None):
     if "," in t and "." in t:  # the later separator is the decimal one
         t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
     elif "," in t:
-        t = t.replace(",", ".") if re.fullmatch(r"\d+,\d{1,2}", t) else t.replace(",", "")
+        # '12,5' and a leading-zero '0,500' are decimals; '1,033' and '1,234,567' are thousands
+        t = (t.replace(",", ".") if re.fullmatch(r"(?:\d+,\d{1,2}|0+,\d{3})", t)
+             else t.replace(",", ""))
     elif t.count(".") > 1 or (re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", t)
                               and (currency or "").upper() not in _THREE_DECIMALS):
         t = t.replace(".", "")  # 1.033 = one thousand thirty-three

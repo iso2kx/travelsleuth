@@ -133,7 +133,11 @@ def wego_search_link(city_code, ci, co, *, adults=2, children=0, children_ages=(
     return _client(WEGO_URL).call("hotels_get_search_link", args).get("searchUrl")
 
 
-SHARED_ROOM = re.compile(r"(?i)\b(dorm|dormitory|bed in|bunk|capsule|pod|shared|mixed)\b|\b(male|female)[- ]only\b")
+# 'shared' means a shared ROOM, not a private room with a shared bathroom/toilet/kitchen
+SHARED_ROOM = re.compile(
+    r"(?i)\b(dorm|dormitory|bed in|bunk|capsule|pod|"
+    r"shared(?!\s+(?:bathroom|bath|toilet|wc|shower|facilit|kitchen))|mixed)\b|"
+    r"\b(male|female)[- ]only\b")
 
 
 def room_kind(name):

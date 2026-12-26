@@ -1229,10 +1229,12 @@ _UNIT_KM = {"km": 1.0, "m": 0.001, "mi": 1.609, "mile": 1.609, "miles": 1.609, "
 
 def _km(t):
     """'2.5 km from centre', '800 m', '0.5 miles from downtown' (Booking uses miles for US visitors) -> km."""
-    m = re.search(r"(\d[\d.,]*)\s*(km|miles?|mi|feet|ft|m)\b", t or "", re.I)
+    m = re.search(r"(\d(?:[\d.,'\u2019]|[\s\u00a0\u202f](?=\d{3}(?!\d)))*)\s*(km|miles?|mi|feet|ft|m)\b",
+                  t or "", re.I)
     if not m:
         return None
     n, unit = m.group(1).rstrip(".,"), m.group(2).lower()
+    n = re.sub(r"[\s\u00a0\u202f'\u2019]", "", n)  # '1 200 km' / '1’200 km' -> '1200'
     # metres and feet are whole numbers ("1,200 m"); in km and miles a comma is a decimal one
     # ("1,2 km") unless it groups thousands ("1,200 km") — never turn 1200 km into 1.2 km.
     if unit in ("m", "ft", "feet"):
@@ -1250,15 +1252,21 @@ def _score(t):
     t = t or ""
     # take the number before the "| N reviews" tail, if any
     head = t.split("|")[0] if "|" in t else t
-    head = re.sub(r"\d[\d.,]*\s+reviews?", "", head)     # "1,072 reviews" alone is a count, not a 1.0
+    # "1,072 reviews" / "1.2K reviews" alone is a count, not a 1.0 / 1.2
+    head = re.sub(r"\d[\d.,]*\s*[KkMm]?\s*\+?\s+reviews?", "", head)
     m = re.search(r"(?<![\d.,])(10(?:[.,]0)?|\d(?:[.,]\d)?)(?![.,]?\d)", head)  # "8,4" on non-English pages
     return float(m.group(1).replace(",", ".")) if m else None
 
 
 def _review_count(t):
-    # "Scored 8.4 | 8.4 | Very Good | 172 reviews" -> 172
-    m = re.search(r"(\d[\d.,]*)\s+review", t or "")
-    return int(re.sub(r"\D", "", m.group(1))) if m else None
+    # "Scored 8.4 | 8.4 | Very Good | 172 reviews" -> 172; "1.2K reviews" -> 1200
+    m = re.search(r"(\d[\d.,]*)\s*([KkMm])?\s*\+?\s+reviews?", t or "")
+    if not m:
+        return None
+    v = parse_amount(m.group(1))
+    if v is None:
+        return None
+    return int(round(v * {"k": 1000, "m": 1000000}.get((m.group(2) or "").lower(), 1)))
 
 
 def _neighborhood(addr):
