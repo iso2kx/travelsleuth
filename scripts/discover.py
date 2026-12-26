@@ -106,7 +106,7 @@ def _resolve_dests(regions=None, dests=None):
 
 def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
              max_price=None, max_hours=None, nonstop=False, cabin="economy",
-             adults=1, children=0, skip=None, cache_ttl=3600, on_progress=None):
+             adults=1, children=0, skip=None, cache_ttl=3600, on_progress=None, workers=None):
     """Price each candidate destination from `origin` and return cheapest-first.
 
     Returns a list of dicts (one per destination that had a fare):
@@ -128,15 +128,32 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
 
     results = []
     total = len(codes)
-    for i, code in enumerate(codes, 1):
-        row = None
+
+    def one(code):
         try:
-            rows = fares(origin, code, date, ret=ret, currency=currency,
-                         max_hours=max_hours, cabin=cabin, adults=adults,
-                         children=children, stops=stops, cache_ttl=cache_ttl)
+            return code, fares(origin, code, date, ret=ret, currency=currency,
+                               max_hours=max_hours, cabin=cabin, adults=adults,
+                               children=children, stops=stops, cache_ttl=cache_ttl), None
         except (SearchBackendError, InputError) as e:
-            rows = []
-            discover.failed[code] = str(e)[:160]
+            return code, [], str(e)[:160]
+
+    if workers is None:
+        try:
+            workers = int(os.environ.get("FTP_DISCOVER_WORKERS") or 3)
+        except ValueError:
+            workers = 3
+    workers = max(1, min(int(workers), total or 1))
+    if workers > 1 and total > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            priced = list(ex.map(one, codes))  # keeps input order; the shared throttle paces requests
+    else:
+        priced = [one(c) for c in codes]
+
+    for i, (code, rows, err) in enumerate(priced, 1):
+        row = None
+        if err is not None:
+            discover.failed[code] = err
         if rows:
             best = rows[0]
             if ret:

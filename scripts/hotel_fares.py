@@ -77,7 +77,7 @@ from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, backoff, cache_get, cache_set, check_dates, normalize_currency,  # noqa: E402
-                     parse_amount, run_cli, throttle)
+                     pace_fault, pace_ok, parse_amount, run_cli, throttle)
 
 
 # ---- ts= protobuf builder (Google Hotels current schema) --------------------
@@ -381,13 +381,16 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
         except InputError:
             raise
         except Exception as e:  # HTTP 429 after a burst, no network, timeout: back off and retry
+            pace_fault()
             if attempt + 1 < tries:
                 backoff(attempt)
                 continue
             raise RuntimeError(f"{e} on {tries} tries; wait a minute and run again") from None
         rows = parse_cards(res.text, nights, currency)
         if rows:
+            pace_ok()
             break
+        pace_fault()  # empty page: slow the shared pacing instead of hammering
         if attempt + 1 < tries:
             backoff(attempt)  # jittered exponential; desyncs concurrent workers
     if not rows:

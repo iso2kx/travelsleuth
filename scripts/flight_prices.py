@@ -34,7 +34,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, backoff,  # noqa: E402
-                     SearchBackendError, SearchUnavailable, install_fli_error_detection, airline_name,
+                     pace_fault, pace_ok, SearchBackendError, SearchUnavailable,
+                     install_fli_error_detection, airline_name,
                      InputError, airports, check_dates, check_party, run_cli)
 
 fix_path()
@@ -279,17 +280,21 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             res = SearchFlights().search(flt, currency=currency)
             if res:
                 backend_err = None
+                pace_ok()
                 break
             if isinstance(backend_err, SearchUnavailable):
                 backend_err = None  # Google has now answered, so the earlier network error is over
+            pace_fault()  # empty answer: back off the shared pacing a little
         except SearchBackendError as e:
             # Google faulted behind HTTP 200. This is NOT an empty route.
             backend_err = e
             _RPC_FAULT_AT[0] = time.time()
+            pace_fault()
             if not e.retryable:
                 break  # request error — retrying will fail identically
         except Exception as e:  # HTTP failure, no network, or an answer fli cannot parse
             backend_err = SearchUnavailable(e)
+            pace_fault()
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
     source = "rpc"

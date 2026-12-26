@@ -187,24 +187,44 @@ def parse_amount(s, currency=None):
 #   2. backoff()   — jittered exponential sleep for the retry loop, so N parallel
 #      workers don't retry in lockstep (thundering herd) and re-trip the limiter.
 
+# Adaptive pacing: start at a modest gap and widen it when Google answers empty/faulted,
+# relax it back towards the base once requests succeed again. FTP_MIN_GAP_S sets the base
+# (and can be used to restore the old fixed 3.5 s behaviour when needed).
 try:
-    _MIN_GAP_S = max(0.0, float(os.environ.get("FTP_MIN_GAP_S") or 3.5))  # min seconds between live hits
+    _BASE_GAP_S = max(0.0, float(os.environ.get("FTP_MIN_GAP_S") or 1.2))
 except ValueError:
-    _MIN_GAP_S = 3.5
+    _BASE_GAP_S = 1.2
+_MAX_GAP_S = 8.0
+_MIN_GAP_S = _BASE_GAP_S  # kept for callers that read the old constant
+_gap = [_BASE_GAP_S]      # current adaptive gap (seconds)
 _last_hit = [float("-inf")]  # mutable cell: monotonic timestamp of the last live API call
 _throttle_lock = threading.Lock()
 
 
 def throttle(min_gap=None):
-    """Block until at least `min_gap` seconds have passed since the last live API
-    hit (process-wide). Call immediately BEFORE a live fetch, not on cache hits.
-    Override the gap globally via the FTP_MIN_GAP_S env var."""
-    gap = _MIN_GAP_S if min_gap is None else float(min_gap)
+    """Block until at least `min_gap` (else the current adaptive gap) seconds have passed since
+    the last live API hit (process-wide). Call immediately BEFORE a live fetch, not on cache hits.
+    Override the starting gap globally via the FTP_MIN_GAP_S env var."""
+    gap = _gap[0] if min_gap is None else float(min_gap)
     with _throttle_lock:  # parallel callers queue up instead of firing together
         wait = gap - (time.monotonic() - _last_hit[0])
         if wait > 0:
             time.sleep(wait)
         _last_hit[0] = time.monotonic()
+
+
+def pace_fault():
+    """A live request came back empty or faulted: widen the gap (cap _MAX_GAP_S) so the next
+    requests slow down instead of tripping the limiter harder."""
+    with _throttle_lock:
+        _gap[0] = min(_MAX_GAP_S, max(_gap[0] * 1.5, _BASE_GAP_S) + 0.5)
+
+
+def pace_ok():
+    """A live request answered with data: relax the gap slowly back towards the base."""
+    with _throttle_lock:
+        g = _gap[0] * 0.95
+        _gap[0] = _BASE_GAP_S if g <= _BASE_GAP_S + 0.05 else g
 
 
 def backoff(attempt, *, base=4.0, cap=30.0, jitter=0.4):

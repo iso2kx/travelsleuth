@@ -668,6 +668,27 @@ def test_depart_hour_and_empty_grid():
     raises(_common.InputError, C.grid, [], os.path.join(_common.tempfile.gettempdir(), "x.jpg"))
 
 
+def test_adaptive_throttle():
+    import time
+    from _common import _BASE_GAP_S, _gap, _last_hit
+    old_gap, old_last = _gap[0], _last_hit[0]
+    try:
+        _gap[0], _last_hit[0] = _BASE_GAP_S, float("-inf")
+        _common.pace_fault()
+        g1 = _gap[0]
+        assert g1 > _BASE_GAP_S, (g1, _BASE_GAP_S)
+        _common.pace_fault()
+        assert _gap[0] > g1
+        for _ in range(400):
+            _common.pace_ok()
+        assert _gap[0] == _BASE_GAP_S, _gap[0]
+        # an explicit min_gap still wins over the adaptive gap
+        assert _common.throttle.__defaults__ == (None,)
+        _common.throttle(0)
+    finally:
+        _gap[0], _last_hit[0] = old_gap, old_last
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
