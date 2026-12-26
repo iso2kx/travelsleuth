@@ -379,6 +379,37 @@ def test_trip_total_is_never_silently_short():
         assert code == 2 and "INCOMPLETE" in out and "GRAND TOTAL" not in out, out
 
 
+def test_trip_planner_verify_hotels():
+    import trip_planner as T
+    import hotel_verify as HV
+
+    def fares(*a, **k):
+        return [{"price": 100.0, "stops": 0, "dur_min": 60, "depart": "10:00", "arrive": "11:00",
+                 "airlines": "X"}]
+    calls, seen = [], {}
+
+    def verify(city, ci, co, **kw):
+        calls.append(city)
+        seen.update(kw)
+        return {"hotels": [{"name": "A", "total": 150, "per_night": 50},
+                           {"name": "B", "total": 120, "per_night": 40,
+                            "taxes_excluded": True, "taxes_extra": 24}]}
+    with patched(T, fares=fares):
+        with patched(HV, verify=verify):
+            r = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=2,
+                       verify_hotels=True, rooms=1)
+    assert calls == ["Lisbon"] and seen["adults"] == 2 and seen["rooms"] == 1 and seen["currency"] == "EUR"
+    assert r["hotels"][0]["source"] == "hotel_verify" and r["hotel_total"] == 144.0, r
+    assert r["grand_total"] == 344.0, r  # 2 flights x 100 + cheaper all-in hotel (120 + 24 tax)
+
+    def boom(*a, **k):
+        raise RuntimeError("no browser")
+    with patched(T, fares=fares):
+        with patched(HV, verify=boom):
+            r2 = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", verify_hotels=True)
+    assert r2["grand_total"] is None and "hotel in Lisbon" in r2["missing"], r2
+
+
 # ---------------------------------------------------------------- hotels
 def test_party_split_over_rooms():
     import hotels as H

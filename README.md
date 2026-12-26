@@ -310,6 +310,9 @@ python3 scripts/hotelist.py search Lisbon --max-usd 150
 # Flights and hotel for a whole trip
 python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17
 
+# The same, with live room checks instead of Google ballparks (needs a browser)
+python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17 --verify-hotels
+
 # One ticket with two legs
 python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
 

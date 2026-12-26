@@ -91,7 +91,7 @@ python3 scripts/discover.py JFK 2027-03-10 --dests LHR,CDG,LIS     # slower, no 
 python3 scripts/fare_watch.py JFK LHR 2027-03-10 --below 400       # cron-safe; exit 3 = alert
 python3 scripts/scan_legs.py "[('JFK','LHR','2027-03-10')]"        # empty route vs Google fault
 python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10      # checked-bag allowance per fare
-python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17   # flights + hotels total
+python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17   # flights + hotels total (--verify-hotels = live room check; browser)
 # Hotel photos and review ratings (no browser)
 python3 scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --hotelist   # numbered photo grid
 #   --guest-photos (guest photos under each hotel) --dealbreakers (problems guests report); ~40 s per hotel
