@@ -30,6 +30,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt      # Windows: .venv\Scripts\python
 ```
 Then use that Python in place of `python3` in every command below. Do this once.
+Run `python3 scripts/doctor.py` to check Python, packages, the fli pin, optional ffmpeg, a
+browser and settings in one step (`--json` for machine-readable, `--online` to test HTTPS).
 
 ## First step: settings
 Prices use the traveller's currency and home market. Set them once:
@@ -44,6 +46,24 @@ The settings file is `~/.config/travelsleuth/settings.json`. Every environment v
 with `FTP_`. The skill was called free-travel-pricing before version 2.1.0; files saved under
 that name still work.
 An agent or a cron job never sees a prompt: it gets the defaults and one notice line on stderr.
+
+## Pick the right script
+
+| The user asks for | Use | Why |
+|---|---|---|
+| Cheapest flights / airline fares | `best_fares.py` | Google + Wego merged, airline-direct by default |
+| Cheapest stay, no browser | `best_hotels.py` | Wego + Skiplagged + Trivago, whole-stay totals |
+| The same hotel across Booking/Agoda/Trip.com | `hotel_verify.py` | Live rooms, fees, room-type checks (browser; ask first) |
+| Photos, scores, deal-breakers | `hotel_compare.py` | One image + review issues; inspect the image |
+| Reviews/guest photos for one hotel | `hotel_reviews.py` | Deal-breakers with quotes and guest photos |
+| Watch a booked hotel / a fare | `hotel_watch.py` / `fare_watch.py` | Cron-safe; exit 3 = alert; never books/cancels |
+| Whole multi-stop trip | `trip_planner.py` | Flights + hotel ballparks; check `TOTAL INCOMPLETE` |
+| Split tickets / multi-city / nearby dates | `split_tickets.py`, `multicity_prices.py`, `best_fares.py --flex N` | Separate-ticket and one-ticket pricing |
+| Where can I go cheaply? | `discover.py` (or `explore.py` with its venv) | Multi-destination scan |
+| Baggage allowance per fare | `tripcom_flights.py` | Checked-bag column (robots.txt restricts it) |
+
+Fast path: `best_fares.py --no-wego` or `--wego-budget 20` when a quick answer is enough (mark
+the answer as partial). Thorough path: full `best_fares.py`, then `hotel_verify.py` for the stay.
 
 ## Commands (run from the skill directory)
 ```bash
@@ -131,9 +151,16 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
     same room and the cancellation terms before rebooking. A scheduled job may run it without
     `--wego`: the default check asks Trivago only.
 
+16. **Prefer `--json` when you will filter or calculate.** Keep the exit code and the `sources` /
+    `merchant_errors` fields in view. A `partial` source, a `fault` source or an `incomplete`
+    message means the answer is not complete; say so instead of treating missing rows as zero.
+    `hotel_fares.py`/`trip_planner.py` exit 2 when Google only returns empty/blocked pages — that
+    is UNKNOWN, not "no hotels".
+
 ## Tests (offline, no network)
 ```bash
 cd scripts && python3 test_edge_cases.py && python3 test_best_fares.py && python3 test_settings_hotels.py && python3 test_gflink.py && python3 test_error_envelope.py
 python3 test_hotel_fees.py && python3 hotel_reviews.py --selftest && python3 hotel_watch.py --selftest
 python3 browser.py --selftest && python3 hotel_compare.py --selftest && python3 tripcom_value.py selftest && python3 tripcom_flights.py selftest
+python3 doctor.py --selftest
 ```

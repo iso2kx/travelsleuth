@@ -54,6 +54,12 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+Check the install and optional tools in one step:
+
+```bash
+python3 scripts/doctor.py
+```
+
 Try one hotel search and one flight search. They do not need a browser:
 
 ```bash
@@ -287,6 +293,7 @@ Use `--help` on a script to see its options.
 | `scan_legs.py` | Tell a route with no flights from a failed search |
 | `tripcom_flights.py` | See the checked-bag allowance of each fare |
 | `flight_prices.py`, `wego.py`, `kiwi.py`, `skiplagged.py` | Search one source only |
+| `doctor.py` | Check Python, packages, fli version, ffmpeg, browser and settings |
 
 <details>
 <summary><b>More example commands</b></summary>
@@ -483,7 +490,9 @@ in `FFMPEG`.
 - **`--private` uses the hotel name** when a site does not give a room type. A hostel without a word
   such as "hostel" in its name can stay in the list.
 - **Google Hotels has no public API.** `hotel_fares.py` and `trip_planner.py` read its results page.
-  It does not apply the number of adults, and the output says so.
+  It does not apply the number of adults, and the output says so. When every try returns a page
+  with no priced hotel (blocked, consent wall or load), it raises/reports an error instead of
+  treating the silence as "no hotels".
 - **`tripcom_value.py area` works best in Chinese cities.** In a test on 16 Dec 2026 it returned 16
   hotels for Wuhan and none for Lisbon.
 
@@ -568,6 +577,7 @@ python3 hotel_reviews.py --selftest
 python3 hotel_watch.py --selftest
 python3 tripcom_value.py selftest
 python3 tripcom_flights.py selftest
+python3 doctor.py --selftest
 ```
 
 </details>
