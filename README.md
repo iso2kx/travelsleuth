@@ -235,7 +235,9 @@ room, and may leave out hotel fees: check the same room and cancellation terms b
 ```
 
 If the only match has extra words in its name, the watch stops and asks for the full name, or for
-`--accept-name`.
+`--accept-name`. Add `--verify` to also check live rooms on Booking/Agoda/Trip.com through
+`hotel_verify.py` (needs a browser; the booking sites' terms apply, so do not run it from a
+scheduled job).
 
 ## Flights
 

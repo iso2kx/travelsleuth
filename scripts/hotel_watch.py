@@ -24,6 +24,10 @@ Price sources (no key, no browser):
   several rooms. A search that is still incomplete after polling is a "fault".
   Wego often shows a much lower price than Trivago for the same hotel. That can be
   a different room or a rate without fees. Use --wego only if you will compare by hand.
+  Booking/Agoda/Trip.com (only with --verify): live room prices via hotel_verify.py.
+  This needs a browser and the booking sites' terms restrict automated access, so ask
+  the user before using it and never run --verify from a scheduled job. Its price is
+  the all-in payable total (taxes listed on top are included).
 
 HONESTY - read before you rebook:
   The price here may come from a different seller or a different room than your booking.
@@ -227,8 +231,34 @@ def vet_name(q, name, city, known, accept_name):
     return q
 
 
+def verify_quote(name, city, ci, co, *, adults, rooms, currency, merchants=("booking",), port=None):
+    """Live room prices via hotel_verify.py (browser). Matched by exact name; uses the all-in
+    payable price so taxes listed on top count. Never for scheduled jobs."""
+    import hotel_verify as HV
+    try:
+        res = HV.verify(city, ci, co, currency=currency, adults=adults, rooms=rooms,
+                        merchants=tuple(merchants), port=port)
+    except Exception as e:
+        return {"status": "fault", "source": "verify",
+                "error": f"hotel_verify: {type(e).__name__}: {e}"[:200]}
+    rows = res.get("hotels") or []
+    i = pick_hotel(name, [r.get("name") or "" for r in rows], city)
+    if i is None:
+        seen = ", ".join((r.get("name") or "?") for r in rows[:4]) or "no results"
+        return {"status": "notfound", "source": "verify",
+                "error": f"hotel_verify: no single match for {name!r} ({seen})"[:200]}
+    r = rows[i]
+    price = HV._payable(r)
+    if not price or price <= 0:
+        return {"status": "notfound", "source": "verify",
+                "error": f"hotel_verify: {r['name']} has no price"}
+    seller = (r.get("offers") or [{}])[0].get("merchant") or r.get("merchant")
+    return {"status": "ok", "price": round(float(price), 2), "seller": seller,
+            "link": r.get("url"), "hotel": r.get("name"), "source": "verify"}
+
+
 def check(name, city, ci, co, *, adults, rooms, currency, country, use_wego=False, wego_id=None,
-          known=None, accept_name=False):
+          known=None, accept_name=False, use_verify=False, verify_merchants=("booking",), port=None):
     """Live check, no cache. Returns the cheapest ok quote, else the most useful failure.
     {"status": ok|notfound|fault, "price", "seller", "link", "hotel", "source", "error"}"""
     quotes = [trivago_quote(name, city, ci, co, adults=adults, rooms=rooms, currency=currency,
@@ -236,6 +266,9 @@ def check(name, city, ci, co, *, adults, rooms, currency, country, use_wego=Fals
     if use_wego:
         quotes.append(wego_quote(name, city, ci, co, adults=adults, rooms=rooms, currency=currency,
                                  country=country, hotel_id=wego_id))
+    if use_verify:
+        quotes.append(verify_quote(name, city, ci, co, adults=adults, rooms=rooms, currency=currency,
+                                   merchants=verify_merchants, port=port))
     quotes = [vet_name(q, name, city, known, accept_name) for q in quotes]
     ok = [q for q in quotes if q["status"] == "ok" and q.get("price") and q["price"] > 0]
     if ok:
@@ -329,6 +362,12 @@ def _run(argv):
     ap.add_argument("--min-drop", type=float, default=None, help="default: max(10, 3%% of --paid)")
     ap.add_argument("--wego", action="store_true", help="also ask Wego (often a different room or rate)")
     ap.add_argument("--wego-id", type=int, help="Wego hotel id, when name search is ambiguous")
+    ap.add_argument("--verify", action="store_true",
+                    help="also check live rooms on Booking/Agoda/Trip.com via hotel_verify.py "
+                         "(needs a browser; ask before use; never run from a scheduled job)")
+    ap.add_argument("--verify-merchants", default="booking,agoda,tripcom",
+                    help="comma list for --verify (default: booking,agoda,tripcom)")
+    ap.add_argument("--port", type=int, default=None, help="browser debugging port for --verify")
     ap.add_argument("--file", help="history file (default under the state folder)")
     ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     ap.add_argument("--selftest", action="store_true")
@@ -385,8 +424,10 @@ def _run(argv):
     for h in past:
         if h.get("source") and isinstance(h.get("hotel"), str) and h["hotel"] and h["source"] not in known:
             known[h["source"]] = h["hotel"]
+    vm = tuple(x.strip().lower() for x in a.verify_merchants.split(",") if x.strip())
     r = check(a.name, a.city, a.checkin, a.checkout, adults=a.adults, rooms=a.rooms, currency=cur,
-              country=country, use_wego=a.wego, wego_id=a.wego_id, known=known, accept_name=a.accept_name)
+              country=country, use_wego=a.wego, wego_id=a.wego_id, known=known, accept_name=a.accept_name,
+              use_verify=a.verify, verify_merchants=vm, port=a.port)
     if r["status"] != "ok":
         msg = f"{label}: {r['status'].upper()} - not recorded ({r.get('error')}){note}"
         if a.json:

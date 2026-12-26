@@ -779,6 +779,23 @@ def test_live_fx_with_cache_and_fallback():
     _common.cache_clear()
 
 
+def test_hotel_watch_verify_source():
+    import hotel_watch as HW
+    import hotel_verify as HV
+    fake = {"hotels": [{"name": "Hotel X", "total": 350, "per_night": 117, "merchant": "agoda",
+                        "offers": [{"merchant": "agoda"}], "url": "u"}]}
+    with patched(HV, verify=lambda *a, **k: fake):
+        q = HW.verify_quote("Hotel X", "Town", IN, OUT, adults=1, rooms=1, currency="USD",
+                            merchants=("agoda",))
+    assert q["status"] == "ok" and q["price"] == 350 and q["source"] == "verify" and q["seller"] == "agoda"
+    with patched(HW, trivago_quote=lambda *a, **k: {"status": "ok", "price": 390, "seller": "T",
+                                                   "hotel": "Hotel X", "source": "trivago", "link": "u"}):
+        with patched(HV, verify=lambda *a, **k: fake):
+            best = HW.check("Hotel X", "Town", IN, OUT, adults=1, rooms=1, currency="USD",
+                            country="US", use_verify=True)
+    assert best["source"] == "verify" and best["price"] == 350, best
+
+
 def test_extra_json_outputs():
     import trip_planner as T
     import scan_legs as SL

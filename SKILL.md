@@ -149,7 +149,8 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
     a few hotels, and never from a scheduled job.
 15. **`hotel_watch.py` only alerts.** Never cancel or book for the user. Tell the user to check the
     same room and the cancellation terms before rebooking. A scheduled job may run it without
-    `--wego`: the default check asks Trivago only.
+    `--wego`: the default check asks Trivago only. `--verify` uses `hotel_verify.py` in a browser
+    (the booking sites' terms apply): ask first and never use it from a scheduled job.
 
 16. **Prefer `--json` when you will filter or calculate.** Keep the exit code and the `sources` /
     `merchant_errors` fields in view. A `partial` source, a `fault` source or an `incomplete`
