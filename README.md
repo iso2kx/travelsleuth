@@ -405,11 +405,7 @@ The tool uses the first value that it finds:
 Currency notes use a static USD anchor by default. Set `FTP_LIVE_FX=1` to fetch live rates
 (open.er-api.com, cached 12 h, falling back to the static anchor if offline).
 
-`fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too. Before
-25 Dec 2026 they always priced 1 adult in economy, so check the target price of an older fare watch.
-
-The tool had the name free-travel-pricing before version 2.1.0. A settings file saved under that name
-still works.
+`fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too.
 
 AI agents and scheduled jobs never see the questions. They use the defaults and print one notice. To
 stop the notice, save a settings file or set `FTP_NO_SETUP=1`.
@@ -440,7 +436,9 @@ an agency without editing the file.
 
 ## Browser tools
 
-Only `hotel_verify.py` and `tripcom_value.py` use a browser. They do not log in.
+`hotel_verify.py` and `tripcom_value.py` use a browser, and so do the opt-in live paths
+(`hotel_fares.py --verify`, `trip_planner.py --verify-hotels`, `hotel_watch.py --verify`).
+None of them log in.
 
 > [!WARNING]
 > **Terms of use.** The terms of Booking.com and Agoda do not allow automated access, including AI
@@ -519,13 +517,15 @@ in `FFMPEG`.
   to prove that a room is good.
 - **Guest photos and deal-breakers take about 40 seconds for each hotel.** `hotel_compare.py` checks
   at most 6 hotels, unless you add `--force`. Results are kept for 24 hours.
-- **Deal-breakers are keyword matches.** They can count a word in the wrong sense, so read the quotes.
+- **Deal-breakers are keyword matches.** Negated mentions ("not noisy", "no bugs") are ignored, but a
+  word can still be counted in the wrong sense, so read the quotes.
 - **Reviews come from Wego,** about 40 to 140 for each hotel. When Wego does not have the hotel, they
   come from Trip.com, and then only reviews rated 6/10 or lower count.
 - **Reviews are matched by name and map position.** When a name is ambiguous, such as "ibis Lisboa",
   the tool shows no reviews and asks for the full name.
-- **`hotel_watch.py` uses Trivago's cheapest price.** It can come from a different seller or room, and
-  can leave out fees paid at the hotel. Compare the room and the cancellation terms before you rebook.
+- **`hotel_watch.py` uses Trivago's cheapest price** (or Wego with `--wego`, or live sites with
+  `--verify`). It can come from a different seller or room, and can leave out fees paid at the hotel.
+  Compare the room and the cancellation terms before you rebook.
 - **Hotelist allows 50 hotel lookups per day.**
 
 </details>
@@ -549,20 +549,11 @@ in `FFMPEG`.
   were up to 11 cheaper.
 - **Wego allows about 10 new searches per minute and 500 per day.** Do not run one search per date or
   per airport in a loop.
-- **The airline list is small** (39 websites). The tool also matches a seller's domain to the airline
-  names in the search. An airline that it misses is hidden as an agency. Contributions are welcome.
+- **The airline list has about 95 sites.** The tool also matches a seller's domain to the airline
+  names in the search. An airline that it misses is hidden as an agency; add its domain or set
+  `FTP_AIRLINE_DIRECT` for one run. Contributions are welcome.
 
 </details>
-
-### Price corrections
-
-If you use an older copy, update it. These errors are fixed:
-
-| Before | What was wrong |
-|---|---|
-| 26 Dec 2026 | `hotel_fares.py` and `trip_planner.py` encoded two adults in every Google Hotels request regardless of `--adults`. Occupancy is now encoded per adult. |
-| 25 Dec 2026 | `hotel_fares.py` and `trip_planner.py` showed Google's price per night as the total for the stay. Old `--save` snapshots contain the wrong totals. |
-| 18 Dec 2026 | Trip.com prices left out the fees paid at the hotel, and Agoda prices ignored `--adults` and `--rooms`. |
 
 ## Tests
 
