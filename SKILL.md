@@ -139,8 +139,9 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
     access, and Trip.com's `robots.txt` blocks the pages that `tripcom_value.py` and
     `tripcom_flights.py` read. Tell the user this, and run `hotel_verify.py`, `tripcom_value.py`
     or `tripcom_flights.py` only when the user agrees. Never run them from a scheduled job.
-12. **Google Hotels prices (`hotel_fares.py`, `trip_planner.py`) ignore the number of adults.** Say so,
-    and confirm the price with a live room check before the user books.
+12. **Google Hotels prices (`hotel_fares.py`, `trip_planner.py`) encode adults and children's ages**
+    (`--children=N --ages=5,9`), but not rooms. Confirm room details and fees with `--verify`
+    (or `hotel_verify.py`) before the user books.
 13. **Name the fees.** When a `hotel_verify.py` row has `💵`, tell the user the fee and the part paid
     at the hotel. Say that Agoda fees are estimates (`≈`) and that Booking.com does not itemise fees.
 14. **Deal-breakers are keyword counts.** Quote the problem, the count, the date and the guest's

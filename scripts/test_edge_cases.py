@@ -124,7 +124,8 @@ def test_bad_cli_input_is_one_line():
              ["best_fares.py", "JFK", "LHR", IN, "--depart-after", "20", "--depart-before", "8"],
              ["best_hotels.py", "Lisbon", IN, OUT, "--min-review", "11"],
              ["hotel_compare.py", "Lisbon", IN, OUT, "--min-review", "-1"],
-             ["flight_prices.py", "JFK", "LHR", IN, "--max-hours", "0"]]
+             ["flight_prices.py", "JFK", "LHR", IN, "--max-hours", "0"],
+             ["hotel_fares.py", "Lisbon", IN, OUT, "--children=1"]]
     procs = [(c, subprocess.Popen([sys.executable, "-B", *c], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                   errors="replace")) for c in cases]
@@ -423,9 +424,15 @@ def test_trip_planner_verify_hotels():
     assert r["hotels"][0]["source"] == "hotel_verify" and r["hotel_total"] == 144.0, r
     assert r["grand_total"] == 344.0, r  # 2 flights x 100 + cheaper all-in hotel (120 + 24 tax)
     assert r["hotels_verified"] is True and r["adults_applied_to_hotels"] is True
-    with patched(T, fares=fares, hotel_run=lambda *a, **k: (3, 300.0, [{"name": "H"}])):
+    seen_hotel = {}
+
+    def hotel_run(*a, **k):
+        seen_hotel.update(k)
+        return 3, 300.0, [{"name": "H"}]
+    with patched(T, fares=fares, hotel_run=hotel_run):
         r3 = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=2)
-    assert r3["hotels_verified"] is False and r3["adults_applied_to_hotels"] is False
+    assert r3["hotels_verified"] is False and r3["adults_applied_to_hotels"] is True
+    assert seen_hotel.get("adults") == 2
 
     def boom(*a, **k):
         raise RuntimeError("no browser")
@@ -800,6 +807,38 @@ def test_live_fx_with_cache_and_fallback():
     _common.cache_clear()
 
 
+def test_google_hotels_adults_encoded():
+    import base64
+    import hotel_fares as G
+    marker = G._ld(1, G._vint(1, 3))
+    child_marker = G._ld(1, G._vint(1, 2) + G._vint(2, 5))
+    for n in (1, 2, 3, 4):
+        ts = G.build_ts("Lisbon", IN, OUT, "EUR", adults=n)
+        b = base64.urlsafe_b64decode(ts + "=" * (-len(ts) % 4))
+        assert b.count(marker) == n, (n, b.count(marker))
+    ts = G.build_ts("Lisbon", IN, OUT, "EUR", adults=2, children_ages=(5,))
+    b = base64.urlsafe_b64decode(ts + "=" * (-len(ts) % 4))
+    assert b.count(marker) == 2 and b.count(child_marker) == 1
+    raises(_common.InputError, G.build_ts, "Lisbon", IN, OUT, "EUR", children_ages=(18,))
+    calls = []
+
+    class Page:
+        text = ("<div class='uaTTDe'><h2 class='BgYkof'>Hotel A</h2><a href='/travel/x'></a>"
+                "<b>€100 €300 total 3 nights</b></div>")
+
+    def fetch(params, location):
+        calls.append(params["ts"])
+        return Page()
+    _common.cache_clear()
+    with patched(G, fetch=fetch, throttle=lambda *a, **k: None, backoff=lambda *a, **k: None):
+        a = G.run("AdultTestCity", IN, OUT, currency="EUR", adults=1, tries=1, cache_ttl=3600)
+        b = G.run("AdultTestCity", IN, OUT, currency="EUR", adults=4, tries=1, cache_ttl=3600)
+        c = G.run("AdultTestCity", IN, OUT, currency="EUR", adults=4, children_ages=(5,),
+                  tries=1, cache_ttl=3600)
+    assert len(calls) == 3 and calls[0] != calls[1] and calls[1] != calls[2]
+    assert a[1] == b[1] == c[1] == 300.0
+
+
 def test_hotel_fares_verify_occupancy():
     import hotel_fares as G
     import hotel_verify as HV
@@ -816,7 +855,7 @@ def test_hotel_fares_verify_occupancy():
             code = G.main(["Lisbon", IN, OUT, "2", "3", "EUR", "--verify", "--json"])
         d = json.loads(buf.getvalue())
     assert code == 0 and d["mode"] == "verify" and d["adults_applied"] is True
-    assert d["hotels"][0]["total"] == 300
+    assert d["children_applied"] is True and d["hotels"][0]["total"] == 300
 
 
 def test_dealbreakers_negation():

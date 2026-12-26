@@ -22,7 +22,7 @@ Notes:
   Booking.com). The planner labels them as ballpark.
 - Flight legs are one-way cheapest each; --max-hours caps absurd routings.
 - Flights are totals for your party (--adults/--children/--cabin, else settings.py). Google Hotels
-  prices are for its standard occupancy: the number of adults does not change them.
+  prices encode adults and children's ages (--ages or settings children_ages); rooms are not mapped.
 - When a leg or a hotel has no price, the total is marked INCOMPLETE, names what is missing, and the
   exit code is 2.
 """
@@ -46,7 +46,7 @@ def _hm(minutes):
 
 
 def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hotels=False,
-         port=None, rooms=1, **party):
+         port=None, rooms=1, children_ages=None, **party):
     """home = IATA str; stops = [(city, airport, checkin, checkout), ...]; party = adults, children, cabin
     for the flights. Returns dict with flight legs, hotel stays, and totals. "missing" names every leg or
     hotel without a price; "grand_total" is None unless "missing" is empty."""
@@ -73,6 +73,10 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
         flights.append({"dep": dep, "arr": arr, "date": d, "best": best, "error": err})
 
     hotels = []
+    child_ages = tuple(children_ages or ())
+    if (party.get("children") or 0) and len(child_ages) < party["children"]:
+        raise InputError(f"hotel pricing needs an age for every child: got {len(child_ages)} "
+                         f"for {party['children']} (set children_ages in settings.py or pass --ages)")
     for city, apt, ci, co in stops:
         err, nights = None, check_dates(ci, co, hotel=True)
         source = "hotel_verify" if verify_hotels else "hotel_fares"
@@ -85,7 +89,9 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
                 rows = ver.get("hotels") or []
                 lowest = min((HV._payable(r) for r in rows), default=None)
             else:
-                nights, lowest, rows = hotel_run(city, ci, co, currency=currency, limit=3, cache_ttl=cache_ttl)
+                nights, lowest, rows = hotel_run(city, ci, co, currency=currency, limit=3,
+                                                cache_ttl=cache_ttl, adults=party.get("adults") or 1,
+                                                children_ages=child_ages[:party.get("children") or 0])
         except (RuntimeError, ValueError) as e:
             lowest, rows, err = None, [], str(e)[:200]
         hotels.append({"city": city, "checkin": ci, "checkout": co, "nights": nights,
@@ -98,7 +104,7 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
     return {"home": home, "currency": currency, "flights": flights, "hotels": hotels, "party": party,
             "flight_total": flight_total, "hotel_total": hotel_total, "missing": missing,
             "priced_so_far": flight_total + hotel_total, "hotels_verified": bool(verify_hotels),
-            "adults_applied_to_hotels": bool(verify_hotels),
+            "adults_applied_to_hotels": True,
             "grand_total": None if missing else flight_total + hotel_total}
 
 
@@ -117,6 +123,7 @@ def _main(argv):
                     help="live room check per stop with hotel_verify.py (needs a browser; ask before use)")
     ap.add_argument("--port", type=int, default=None, help="browser debugging port for --verify-hotels")
     ap.add_argument("--rooms", type=int, default=1, help="hotel rooms for --verify-hotels")
+    ap.add_argument("--ages", help="children's ages, comma-separated (hotel occupancy)")
     ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     import settings as S
     a = S.fill_party(ap.parse_args(argv))
@@ -127,9 +134,10 @@ def _main(argv):
         if len(parts) != 4:
             raise InputError(f"bad stop {s!r}: expected CITY:AIRPORT:CHECKIN:CHECKOUT")
         stops.append(tuple(parts))
+    ages = S._coerce("children_ages", a.ages) if a.ages else S.get("children_ages")
     res = plan(a.home, stops, currency=cur, max_hours=a.max_hours,
                cache_ttl=0 if a.no_cache else 3600, adults=a.adults, children=a.children, cabin=a.cabin,
-               verify_hotels=a.verify_hotels, port=a.port, rooms=a.rooms)
+               verify_hotels=a.verify_hotels, port=a.port, rooms=a.rooms, children_ages=ages)
     if a.json:
         import json
         print(json.dumps(res, ensure_ascii=False, default=str))
@@ -161,9 +169,6 @@ def _main(argv):
         print(f"  {h['city']:<8} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  "
               f"{cur} {int(h['lowest']):>4} ({int(per)}/nt)  e.g. {top}")
     print(f"  hotels subtotal: {cur} {int(res['hotel_total'])}")
-    if not a.verify_hotels and a.adults and a.adults > 1:
-        print("  ⚠️ Google Hotels prices ignore the number of adults; use --verify-hotels "
-              "for real multi-adult room pricing.")
 
     parts = f"(flights {int(res['flight_total'])} + hotels {int(res['hotel_total'])})"
     if res["missing"]:

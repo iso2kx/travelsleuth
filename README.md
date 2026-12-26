@@ -500,10 +500,11 @@ in `FFMPEG`.
 - **`--private` uses the hotel name** when a site does not give a room type. A hostel without a word
   such as "hostel" in its name can stay in the list.
 - **Google Hotels has no public API.** `hotel_fares.py` and `trip_planner.py` read its results page.
-  It does not apply the number of adults, and the output says so; add `--verify` to use
-  `hotel_verify.py` for a real occupancy-aware live check (needs a browser). When every try returns a page
-  with no priced hotel (blocked, consent wall or load), it raises/reports an error instead of
-  treating the silence as "no hotels".
+  Adults and children's ages are now encoded in Google's `ts=` parameter (reversed 26 Dec 2026);
+  rooms are not mapped (the UI has no rooms selector). Add `--verify` to use `hotel_verify.py` for room-level
+  details and fees (needs a browser). When every try returns a page with no priced hotel
+  (blocked, consent wall or load), it raises/reports an error instead of treating the silence as
+  "no hotels".
 - **`tripcom_value.py area` works best in Chinese cities.** In a test on 16 Dec 2026 it returned 16
   hotels for Wuhan and none for Lisbon.
 
@@ -559,6 +560,7 @@ If you use an older copy, update it. These errors are fixed:
 
 | Before | What was wrong |
 |---|---|
+| 26 Dec 2026 | `hotel_fares.py` and `trip_planner.py` encoded two adults in every Google Hotels request regardless of `--adults`. Occupancy is now encoded per adult. |
 | 25 Dec 2026 | `hotel_fares.py` and `trip_planner.py` showed Google's price per night as the total for the stay. Old `--save` snapshots contain the wrong totals. |
 | 18 Dec 2026 | Trip.com prices left out the fees paid at the hotel, and Agoda prices ignored `--adults` and `--rooms`. |
 

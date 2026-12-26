@@ -49,6 +49,7 @@ MODES & FLAGS
 ============================================================================
   --merchants        resolve which OTA quotes each price (parallel, retried)
   --verify           live room check via hotel_verify.py (browser; applies adults; sites' terms apply)
+  --children=N       children to price (also give --ages=5,9: one age per child)
   --workers=N        merchant fetch concurrency (default 6; ~2x faster than 1)
   --flex[=N]         scan check-in +/-N days, same trip length, cheapest first
   --cities=A,B,C     price several cities in one process (shares page cache)
@@ -59,20 +60,19 @@ MODES & FLAGS
 
 The page fetch is our own fetch() (TLS certificates verified, your market via gl=).
 
-ADULTS IS NOT APPLIED (investigated Aug 2026)
+ADULTS ARE ENCODED (reversed 26 Dec 2026 by capturing Google's own UI URL)
 ============================================================================
-`adults` is accepted for CLI compatibility but does NOT reach the request.
-Google's `ts=` protobuf was probed for an occupancy field: fields 4/5/7/8/9 were
-tested both as nested messages and bare scalars against one city. Only
-`scalar field=5` appeared to shift prices — but a CONTROL run (same 1-adult
-query twice) showed the exact same hotel flipping
-160 -> 105 on its own. That is Google's natural result jitter, not occupancy.
-No encoding reliably changed prices, so nothing is sent.
+The occupancy lives in `ts` field 2: one nested `1 { 1: 3 }` message per adult,
+followed by `2: 0`. Captured in the browser: 1 adult had 1 marker, the default 2
+had 2, and 3/4 adults had 3/4. Live check (Lisbon, 3 nights, EUR, same request):
+cheapest whole-stay prices were ~64 (1 adult), ~130-143 (2 adults) and ~259
+(4 adults), so the markers really change room pricing. A child is the same marker with {1: 2, 2: age}
+(verified age 12 in a captured URL). Field 2's second value (0/1) and rooms are
+not mapped yet (the Google Hotels UI has no rooms selector).
 
-The CLI now prints a loud warning when adults>1, and --json reports
-"adults_applied": false. For genuine multi-occupancy pricing add --verify
-(live room check via hotel_verify.py, needs a browser) or run hotel_verify.py;
-both take real occupancy params.
+`adults` now reaches the request, is part of the cache key, and --json reports
+"adults_applied": true. For room-level details and fees use --verify (live room
+check via hotel_verify.py, needs a browser).
 """
 import sys, os, re, time, base64, threading
 from datetime import date, datetime, timezone
@@ -98,17 +98,20 @@ def _ld(field, payload): return _tag(field, 2) + _varint(len(payload)) + payload
 def _vint(field, n): return _tag(field, 0) + _varint(n)
 def _ymd(field, y, m, d): return _ld(field, _vint(1, y) + _vint(2, m) + _vint(3, d))
 
-def build_ts(location, checkin, checkout, currency="USD", place_id=""):
-    """Build Google Hotels `ts=` param with structured-int dates. Byte-verified
-    against a real captured search; place_id optional (city name suffices).
-
-    NO OCCUPANCY FIELD — see the ADULTS note in the module docstring. Attempts to
-    encode adults into this protobuf were tested and did not move prices.
-    """
+def build_ts(location, checkin, checkout, currency="USD", place_id="", adults=2, children_ages=()):
+    """Build Google Hotels `ts=` param with structured-int dates and real occupancy. Byte-verified
+    against a captured search: field 2.1 has one marker per adult ({1: 3}) and one per child
+    ({1: 2, 2: age}). place_id is optional (city name suffices)."""
     y1, m1, d1 = map(int, checkin.split("-"))
     y2, m2, d2 = map(int, checkout.split("-"))
     nights = max(1, (date(y2, m2, d2) - date(y1, m1, d1)).days)
-    f2 = _ld(1, _vint(1, 3)) + _ld(1, _vint(1, 3)) + _vint(2, 0)
+    markers = b"".join(_ld(1, _vint(1, 3)) for _ in range(max(1, int(adults))))
+    for age in children_ages or ():
+        age = int(age)
+        if not 0 <= age <= 17:
+            raise InputError(f"child age must be 0-17, got {age}")
+        markers += _ld(1, _vint(1, 2) + _vint(2, age))  # child: {1: 2, 2: age}
+    f2 = markers + _vint(2, 0)
     loc_fields = (_ld(6, place_id.encode()) if place_id else b"") + _ld(7, location.encode())
     loc = _ld(2, loc_fields) + _ld(3, b"")
     dates = _ld(2, _ld(2, _ymd(1, y1, m1, d1) + _ymd(2, y2, m2, d2) + _vint(3, nights)) + _ld(6, _vint(1, 1)))
@@ -356,7 +359,7 @@ def fetch(params, location):
 
 
 def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4, cache_ttl=3600,
-        merchants=False, max_workers=6, merchant_retries=1, _page_cache=None):
+        merchants=False, max_workers=6, merchant_retries=1, _page_cache=None, children_ages=()):
     """-> (nights, lowest total, rows). Raises RuntimeError when neither a priced hotel nor a clean
     answer could be read on any try (offline, HTTP 429, or an empty/blocked results page). An empty
     page used to read as 'no hotels here'; it is indistinguishable from a block or consent wall.
@@ -369,12 +372,16 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
     # rows[:limit], so a limit=2 run would otherwise satisfy a later limit=8 read
     # and hand back rows 3-8 permanently un-enriched with no way to tell.
     # "stay-total": results cached before 2026-12-25 hold nightly prices labelled as totals.
-    key = ("hotel_fares", "stay-total", location, checkin, checkout, currency, bool(merchants), int(limit))
+    kid_ages = tuple(int(a) for a in (children_ages or ()))
+    if any(not 0 <= a <= 17 for a in kid_ages):
+        raise InputError(f"child ages must be between 0 and 17, got {list(kid_ages)!r}")
+    key = ("hotel_fares", "stay-total-occ-v2", location, checkin, checkout, currency,
+           bool(merchants), int(limit), max(1, int(adults)), kid_ages)
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
         return nights, (hit[0]["price"] if hit else None), hit[:int(limit)]
 
-    ts = build_ts(location, checkin, checkout, currency)
+    ts = build_ts(location, checkin, checkout, currency, adults=adults, children_ages=kid_ages)
     rows = []
     for attempt in range(tries):
         throttle()  # process-wide pacing; Google returns empty on rapid-fire
@@ -547,7 +554,7 @@ def main(argv):
     pos = [x for x in argv[3:] if not x.startswith("-")]
     flags = [x for x in argv[3:] if x.startswith("-")]
     known = ("--links", "--merchants", "--json", "--no-cache", "--flex", "--cities", "--save",
-             "--workers", "--currency", "--verify")
+             "--workers", "--currency", "--verify", "--children", "--ages")
     for fl in flags:  # a typo such as --merchant used to be ignored without a word
         if fl.split("=", 1)[0] not in known:
             raise InputError(f"unknown option {fl!r}. Options: {' '.join(known)} (values as --flex=3)")
@@ -583,6 +590,20 @@ def main(argv):
     note = sys.stderr if as_json else sys.stdout  # with --json, stdout holds the JSON document only
     cache_ttl = 0 if "--no-cache" in flags else 3600
     workers = _int(_flag_val("--workers") or 6, "--workers", 1)
+    try:
+        children = int(_flag_val("--children") or 0)
+    except ValueError:
+        raise InputError(f"--children must be a whole number, got {_flag_val('--children')!r}") from None
+    if children < 0:
+        raise InputError(f"--children must be 0 or more, got {children}")
+    try:
+        ages = [int(x) for x in (_flag_val("--ages") or "").split(",") if x.strip()]
+    except ValueError:
+        raise InputError("--ages must be ages separated by commas, e.g. --ages=5,9") from None
+    if len(ages) != children:
+        raise InputError(f"--ages needs one age per child (got {len(ages)} for {children}); e.g. --children=1 --ages=5")
+    if any(not 0 <= a <= 17 for a in ages):
+        raise InputError(f"--ages must be between 0 and 17, got {ages}")
 
     has_flex = any(f == "--flex" or f.startswith("--flex=") for f in flags)
     flex_span = _int(_flag_val("--flex", "2") or 2, "--flex", 0) if has_flex else 0
@@ -595,7 +616,7 @@ def main(argv):
         if cities_raw or has_flex:
             raise InputError("--verify works for one city; leave out --flex and --cities")
         import hotel_verify as HV
-        res = HV.verify(location, checkin, checkout, currency=currency, adults=adults)
+        res = HV.verify(location, checkin, checkout, currency=currency, adults=adults, children=children)
         hotels = res.get("hotels") or []
         rows = [{"name": h["name"], "total": h["total"], "per_night": h["per_night"],
                  "merchant": h.get("merchant"), "score": h.get("score"),
@@ -603,6 +624,7 @@ def main(argv):
                  "offers": h.get("offers") or []} for h in hotels[:limit]]
         payload = {"mode": "verify", "location": location, "checkin": checkin, "checkout": checkout,
                    "currency": currency, "adults_requested": int(adults), "adults_applied": True,
+                   "children_requested": children, "children_ages": ages, "children_applied": True,
                    "merchants": res.get("merchants"), "hotels": rows}
         if has_save:
             print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
@@ -619,7 +641,7 @@ def main(argv):
                 print(f"        {h['url']}")
         return 0
 
-    common = dict(adults=adults, limit=limit, currency=currency,
+    common = dict(adults=adults, limit=limit, currency=currency, children_ages=ages,
                   cache_ttl=cache_ttl, merchants=show_merchants, max_workers=workers)
 
     # ---- multi-city sweep ----------------------------------------------------
@@ -628,7 +650,8 @@ def main(argv):
         results = run_cities(cities, checkin, checkout, **common)
         payload = {"mode": "cities", "checkin": checkin, "checkout": checkout,
                    "currency": currency, "adults_requested": int(adults),
-                   "adults_applied": False, "results": results}
+                   "adults_applied": True, "children_requested": children, "children_ages": ages,
+                   "children_applied": True, "results": results}
         if has_save:
             print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
         if as_json:
@@ -651,7 +674,8 @@ def main(argv):
         scans = run_flex(location, checkin, checkout, span=flex_span, **common)
         payload = {"mode": "flex", "location": location, "span_days": flex_span,
                    "currency": currency, "adults_requested": int(adults),
-                   "adults_applied": False, "scans": scans}
+                   "adults_applied": True, "children_requested": children, "children_ages": ages,
+                   "children_applied": True, "scans": scans}
         if has_save:
             print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
         if as_json:
@@ -677,7 +701,8 @@ def main(argv):
     payload = {"mode": "single", "location": location, "checkin": checkin,
                "checkout": checkout, "nights": nights, "currency": currency,
                "lowest": lowest, "adults_requested": int(adults),
-               "adults_applied": False, "merchants_requested": show_merchants,
+               "adults_applied": True, "children_requested": children, "children_ages": ages,
+               "children_applied": True, "merchants_requested": show_merchants,
                "hotels": hotels}
     if has_save:
         print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
@@ -687,10 +712,6 @@ def main(argv):
         return 0
 
     print(f"=== {location}  {checkin} -> {checkout}  ({nights} nights, {currency}) ===")
-    # Do NOT silently imply occupancy was applied — it is not encoded in `ts=`.
-    if int(adults) > 1:
-        print(f"⚠️  adults={adults} requested but NOT applied — Google Hotels `ts=` has no "
-              f"working occupancy field (tested). Prices below are standard/base occupancy.")
     print(f"lowest total: {lowest}")
     if not hotels:
         print("  (no results — try re-running; Google Hotels returns thin results transiently)")
