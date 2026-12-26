@@ -160,7 +160,7 @@ python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photo
 ## Tests (offline, no network)
 ```bash
 cd scripts && python3 test_edge_cases.py && python3 test_best_fares.py && python3 test_settings_hotels.py && python3 test_gflink.py && python3 test_error_envelope.py
-python3 test_hotel_fees.py && python3 hotel_reviews.py --selftest && python3 hotel_watch.py --selftest
+python3 test_hotel_fees.py && python3 test_parser_fixtures.py && python3 hotel_reviews.py --selftest && python3 hotel_watch.py --selftest
 python3 browser.py --selftest && python3 hotel_compare.py --selftest && python3 tripcom_value.py selftest && python3 tripcom_flights.py selftest
 python3 doctor.py --selftest
 ```

@@ -1,0 +1,43 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Run offline test suite
+        shell: bash
+        env:
+          FTP_NO_SETUP: "1"
+          FTP_MIN_GAP_S: "0"
+        run: |
+          cd scripts
+          python test_edge_cases.py
+          python test_best_fares.py
+          python test_settings_hotels.py
+          python test_gflink.py
+          python test_error_envelope.py
+          python test_hotel_fees.py
+          python test_parser_fixtures.py
+          python browser.py --selftest
+          python hotel_compare.py --selftest
+          python hotel_reviews.py --selftest
+          python hotel_watch.py --selftest
+          python tripcom_value.py selftest
+          python tripcom_flights.py selftest
+          python doctor.py --selftest
