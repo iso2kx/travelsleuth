@@ -88,6 +88,7 @@ def _main(argv):
     ap.add_argument("--children", type=int, default=None, help="default: your settings")
     ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"], help="default: your settings")
     ap.add_argument("--file", help="history file (default under ~/.local/share/travelsleuth/fare_watch/)")
+    ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     a = __import__("settings").fill_party(ap.parse_args(argv))
     cur = normalize_currency(a.currency)
     check_dates(a.date, a.ret)
@@ -104,7 +105,13 @@ def _main(argv):
     label = f"{a.dep.upper()}->{a.arr.upper()} {a.date}" + (f" / {a.ret}" if a.ret else "")
     if r["status"] != "ok":
         detail = r.get("error") or f"cheapest {cur} {r.get('price', 0):.0f} from Google's thin page"
-        print(f"FARE WATCH {label}: {r['status'].upper()} - not recorded ({detail})")
+        msg = f"FARE WATCH {label}: {r['status'].upper()} - not recorded ({detail})"
+        if a.json:
+            print(json.dumps({"route": f"{a.dep.upper()}->{a.arr.upper()}", "date": a.date, "ret": a.ret,
+                              "currency": cur, "status": r["status"], "error": detail,
+                              "recorded": False, "message": msg}, ensure_ascii=False))
+        else:
+            print(msg)
         return 2
     past = [h for h in history(path) if h.get("currency", cur) == cur
             and h.get("search", "1ad/economy") == search]
@@ -124,8 +131,18 @@ def _main(argv):
         alert.append(f"new low (was {prev_low:.0f})")
     trend = "" if prev_low is None else f", low so far {min(prev_low, r['price']):.0f} over {len(past) + 1} checks"
     who = "" if search == "1ad/economy" else f" [{search}]"
-    print(f"FARE WATCH {label}: {cur} {r['price']:.0f}{who} {'/'.join(r['flights'])}{trend}"
-          + (f" - ALERT: {'; '.join(alert)}" if alert else "") + (f" | {r['link']}" if r.get("link") else "") + unwritten)
+    msg = (f"FARE WATCH {label}: {cur} {r['price']:.0f}{who} {'/'.join(r['flights'])}{trend}"
+           + (f" - ALERT: {'; '.join(alert)}" if alert else "")
+           + (f" | {r['link']}" if r.get("link") else "") + unwritten)
+    if a.json:
+        print(json.dumps({"route": f"{a.dep.upper()}->{a.arr.upper()}", "date": a.date, "ret": a.ret,
+                          "currency": cur, "status": "ok", "price": r["price"], "flights": r["flights"],
+                          "rows": r["rows"], "search": search, "prev_low": prev_low, "alerts": alert,
+                          "alert": bool(alert), "trend": trend, "link": r.get("link"),
+                          "recorded": not unwritten, "write_error": unwritten or None, "message": msg},
+                         ensure_ascii=False))
+    else:
+        print(msg)
     return 3 if alert else 2 if unwritten else 0
 
 

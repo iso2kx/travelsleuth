@@ -686,6 +686,37 @@ def test_hotel_source_cache():
         assert len(calls) == 2
 
 
+def test_watch_json_outputs():
+    import fare_watch as FW
+    import hotel_watch as HW
+    d = tempfile.mkdtemp()
+    with patched(FW, check=lambda *a, **k: {"status": "ok", "price": 250.0, "flights": ["BA112"],
+                                            "rows": 3, "link": "u"}):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = FW._main(["JFK", "LHR", IN, "--currency", "USD", "--below", "300", "--json",
+                             "--file", os.path.join(d, "f.jsonl")])
+        j = json.loads(buf.getvalue())
+        assert code == 3 and j["status"] == "ok" and j["alert"] is True and j["recorded"] is True
+        assert j["price"] == 250.0 and j["alerts"] == ["at/below target 300"]
+    with patched(FW, check=lambda *a, **k: {"status": "fault", "error": "boom"}):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = FW._main(["JFK", "LHR", IN, "--currency", "USD", "--json",
+                             "--file", os.path.join(d, "f2.jsonl")])
+        j = json.loads(buf.getvalue())
+        assert code == 2 and j["status"] == "fault" and j["recorded"] is False
+    with patched(HW, check=lambda *a, **k: {"status": "ok", "price": 300.0, "source": "trivago",
+                                            "seller": "Trivago", "hotel": "Hotel X", "link": "u"}):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = HW._main(["Hotel X", "Town", IN, OUT, "--paid", "400", "--currency", "USD",
+                             "--adults", "1", "--json", "--file", os.path.join(d, "h.jsonl")])
+        j = json.loads(buf.getvalue())
+        assert code == 3 and j["status"] == "ok" and j["alert"] is True and j["price"] == 300.0
+        assert j["recorded"] is True and "ALERT" in j["message"]
+
+
 def test_adaptive_throttle():
     import time
     from _common import _BASE_GAP_S, _gap, _last_hit

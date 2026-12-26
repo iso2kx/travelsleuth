@@ -307,7 +307,11 @@ def _main(argv):
     try:
         return _run(argv)
     except Exception as e:  # SystemExit (argparse errors, --help) passes through
-        print(f"HOTEL WATCH FAULT - not recorded ({type(e).__name__}: {e})"[:300])
+        msg = f"HOTEL WATCH FAULT - not recorded ({type(e).__name__}: {e})"[:300]
+        if "--json" in (argv or []):
+            print(json.dumps({"status": "fault", "error": msg}, ensure_ascii=False))
+        else:
+            print(msg)
         return 2
 
 
@@ -326,6 +330,7 @@ def _run(argv):
     ap.add_argument("--wego", action="store_true", help="also ask Wego (often a different room or rate)")
     ap.add_argument("--wego-id", type=int, help="Wego hotel id, when name search is ambiguous")
     ap.add_argument("--file", help="history file (default under the state folder)")
+    ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -349,12 +354,22 @@ def _run(argv):
     if cb is not None:
         left = (cb - today).days
         if left < 0:
-            print(f"{label}: cancellation deadline passed ({a.cancel_by}) - not checked")
+            msg = f"{label}: cancellation deadline passed ({a.cancel_by}) - not checked"
+            if a.json:
+                print(json.dumps({"watch": label, "status": "not_checked", "recorded": False,
+                                  "reason": "cancel_deadline_passed", "message": msg}, ensure_ascii=False))
+            else:
+                print(msg)
             return 2
         if left <= 2:
             note = f" [CANCEL-BY {a.cancel_by}: {'today' if left == 0 else f'{left} day(s) left'}]"
     if ci <= today:
-        print(f"{label}: check-in is today or past - not checked")
+        msg = f"{label}: check-in is today or past - not checked"
+        if a.json:
+            print(json.dumps({"watch": label, "status": "not_checked", "recorded": False,
+                              "reason": "checkin_past", "message": msg}, ensure_ascii=False))
+        else:
+            print(msg)
         return 2
     import settings
     from _common import normalize_currency
@@ -373,7 +388,13 @@ def _run(argv):
     r = check(a.name, a.city, a.checkin, a.checkout, adults=a.adults, rooms=a.rooms, currency=cur,
               country=country, use_wego=a.wego, wego_id=a.wego_id, known=known, accept_name=a.accept_name)
     if r["status"] != "ok":
-        print(f"{label}: {r['status'].upper()} - not recorded ({r.get('error')}){note}")
+        msg = f"{label}: {r['status'].upper()} - not recorded ({r.get('error')}){note}"
+        if a.json:
+            print(json.dumps({"watch": label, "status": r["status"], "recorded": False,
+                              "error": r.get("error"), "note": note.strip(), "message": msg},
+                             ensure_ascii=False))
+        else:
+            print(msg)
         return 2
     alerts, prev_low = evaluate(r["price"], a.paid, min_drop, past, r["source"], cur)
     same = [h["price"] for h in past if h.get("source") == r["source"] and h.get("currency", cur) == cur] + [r["price"]]
@@ -392,7 +413,16 @@ def _run(argv):
                          "paid": a.paid})
     if err:
         line += f" (HISTORY NOT WRITTEN: {err})"
-    print(line)
+    if a.json:
+        print(json.dumps({"watch": label, "status": "ok", "recorded": err is None,
+                          "write_error": err, "currency": cur, "price": r["price"], "paid": a.paid,
+                          "adults": a.adults, "rooms": a.rooms, "source": r["source"],
+                          "seller": r.get("seller"), "hotel": r.get("hotel"), "prev_low": prev_low,
+                          "alerts": alerts, "alert": bool(alerts), "trend": trend,
+                          "note": note.strip(), "link": r.get("link"), "message": line},
+                         ensure_ascii=False))
+    else:
+        print(line)
     if alerts:
         return 3
     return 2 if err else 0
