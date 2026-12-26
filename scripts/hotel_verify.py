@@ -1745,12 +1745,16 @@ def _payable(r):
     return r["total"] + ((r.get("taxes_extra") or 0) if r.get("taxes_excluded") else 0)
 
 
+_SAME_HOTEL_KM = 0.4  # same name within 400 m: one property; farther apart: two hotels
+
+
 def _far_apart(a, b):
-    """True when both rows have coordinates and they are more than 1 km apart: two hotels, one name."""
+    """True when both rows have coordinates and they are more than _SAME_HOTEL_KM apart: two hotels
+    that share a name (chain branches, or a city with two 'Ibis' hotels) must stay separate."""
     if None in (a.get("lat"), a.get("lon"), b.get("lat"), b.get("lon")):
         return False
     d = _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
-    return d is not None and d > 1.0
+    return d is not None and d > _SAME_HOTEL_KM
 
 
 def _group_offers(all_rows):
@@ -1815,8 +1819,9 @@ def _group_offers(all_rows):
 
 # Bump when the result shape or meaning changes, so verify() never serves a cached result from an
 # older version (3: Trip.com all-in totals, fees_basis, room_match/room_match_vs on offers;
-# 4: stricter name matching, taxes on top counted in the ranking, star filter on every site).
-_RESULT_SCHEMA = 4
+# 4: stricter name matching, taxes on top counted in the ranking, star filter on every site;
+# 5: same-name hotels farther than 400 m apart stay separate).
+_RESULT_SCHEMA = 5
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,

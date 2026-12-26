@@ -368,10 +368,24 @@ def test_per_hotel_logs():
     assert seen == ["A", "B", "C"] and len(msgs) == 1 and "'B'" in msgs[0] and "ValueError" in msgs[0], msgs
 
 
+def test_same_name_far_apart_stays_separate():
+    def row(merchant, lat, lon, price):
+        return {"name": "Ibis Lisboa", "price": price, "score": "8.0 | 100 reviews",
+                "unit": "Double Room", "href": "u", "_lat": lat, "_lon": lon}
+    # ~0.5 km apart with identical names: two different hotels
+    a = hv._normalise([row("agoda", 38.7100, -9.1400, "100")], "agoda", CITY, 1, "EUR")
+    b = hv._normalise([row("tripcom", 38.7145, -9.1400, "110")], "tripcom", CITY, 1, "EUR")
+    assert len(hv._group_offers(a + b)) == 2, hv._group_offers(a + b)
+    # ~150 m apart: the same property, merged
+    c = hv._normalise([row("tripcom", 38.7113, -9.1400, "110")], "tripcom", CITY, 1, "EUR")
+    assert len(hv._group_offers(a + c)) == 1
+
+
 def main():
     tests = [test_money, test_trip_fees, test_agoda_fees, test_agoda_rows_fees_basis, test_room_match,
              test_tripcom_rows_all_in, test_group_offers_room_match_vs, test_fee_and_room_rendering,
-             test_main_printout, test_verify_offline, test_agoda_error_keeps_cause, test_per_hotel_logs]
+             test_main_printout, test_verify_offline, test_agoda_error_keeps_cause, test_per_hotel_logs,
+             test_same_name_far_apart_stays_separate]
     failed = 0
     for t in tests:
         try:
