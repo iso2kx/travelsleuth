@@ -401,6 +401,10 @@ def test_trip_planner_verify_hotels():
     assert calls == ["Lisbon"] and seen["adults"] == 2 and seen["rooms"] == 1 and seen["currency"] == "EUR"
     assert r["hotels"][0]["source"] == "hotel_verify" and r["hotel_total"] == 144.0, r
     assert r["grand_total"] == 344.0, r  # 2 flights x 100 + cheaper all-in hotel (120 + 24 tax)
+    assert r["hotels_verified"] is True and r["adults_applied_to_hotels"] is True
+    with patched(T, fares=fares, hotel_run=lambda *a, **k: (3, 300.0, [{"name": "H"}])):
+        r3 = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=2)
+    assert r3["hotels_verified"] is False and r3["adults_applied_to_hotels"] is False
 
     def boom(*a, **k):
         raise RuntimeError("no browser")
@@ -773,6 +777,28 @@ def test_live_fx_with_cache_and_fallback():
     assert abs(rate3 - 1.08) < 1e-9 and src3 == "approx" and ts3 is None
     assert "approx" in _common.fx_note("EUR")
     _common.cache_clear()
+
+
+def test_extra_json_outputs():
+    import trip_planner as T
+    import scan_legs as SL
+
+    def fares(*a, **k):
+        return [{"price": 100.0, "stops": 0, "dur_min": 60, "depart": "10:00", "arrive": "11:00",
+                 "airlines": "X"}]
+    with patched(T, fares=fares, hotel_run=lambda *a, **k: (3, 300.0, [{"name": "H"}])):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = T._main(["FRA", f"Lisbon:LIS:{IN}:{OUT}", "--currency", "EUR", "--json"])
+        d = json.loads(buf.getvalue())
+        assert code == 0 and d["grand_total"] == 500.0 and len(d["flights"]) == 2
+    with patched(SL, fares=lambda *a, **k: [{"price": 123.0, "stops": 0, "dur_min": 60,
+                                              "airlines": "X"}]):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = SL._main([f"[('JFK','LHR','{IN}')]", "--json"])
+        d = json.loads(buf.getvalue())
+        assert code == 0 and d["summary"]["priced"] == 1 and d["legs"][0]["price"] == 123.0
 
 
 def test_adaptive_throttle():

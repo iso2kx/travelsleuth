@@ -97,7 +97,8 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
                + [f"hotel in {h['city']}" for h in hotels if not h["lowest"]])
     return {"home": home, "currency": currency, "flights": flights, "hotels": hotels, "party": party,
             "flight_total": flight_total, "hotel_total": hotel_total, "missing": missing,
-            "priced_so_far": flight_total + hotel_total,
+            "priced_so_far": flight_total + hotel_total, "hotels_verified": bool(verify_hotels),
+            "adults_applied_to_hotels": bool(verify_hotels),
             "grand_total": None if missing else flight_total + hotel_total}
 
 
@@ -116,6 +117,7 @@ def _main(argv):
                     help="live room check per stop with hotel_verify.py (needs a browser; ask before use)")
     ap.add_argument("--port", type=int, default=None, help="browser debugging port for --verify-hotels")
     ap.add_argument("--rooms", type=int, default=1, help="hotel rooms for --verify-hotels")
+    ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     import settings as S
     a = S.fill_party(ap.parse_args(argv))
     cur = normalize_currency(S.cur(a.currency))
@@ -128,6 +130,10 @@ def _main(argv):
     res = plan(a.home, stops, currency=cur, max_hours=a.max_hours,
                cache_ttl=0 if a.no_cache else 3600, adults=a.adults, children=a.children, cabin=a.cabin,
                verify_hotels=a.verify_hotels, port=a.port, rooms=a.rooms)
+    if a.json:
+        import json
+        print(json.dumps(res, ensure_ascii=False, default=str))
+        return 2 if res["missing"] else 0
 
     who = f"{a.adults} adult(s)" + (f" + {a.children} child(ren)" if a.children else "")
     print(f"\n=== TRIP PLAN from {a.home}  ({cur}; flights for {who}, {a.cabin}) ===")
@@ -155,6 +161,9 @@ def _main(argv):
         print(f"  {h['city']:<8} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  "
               f"{cur} {int(h['lowest']):>4} ({int(per)}/nt)  e.g. {top}")
     print(f"  hotels subtotal: {cur} {int(res['hotel_total'])}")
+    if not a.verify_hotels and a.adults and a.adults > 1:
+        print("  ⚠️ Google Hotels prices ignore the number of adults; use --verify-hotels "
+              "for real multi-adult room pricing.")
 
     parts = f"(flights {int(res['flight_total'])} + hotels {int(res['hotel_total'])})"
     if res["missing"]:

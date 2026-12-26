@@ -44,6 +44,7 @@ def same_city(row_city, wanted):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
+    p.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("search"); s.add_argument("city"); s.add_argument("--max-usd", type=float)
     s.add_argument("--min-rating", type=float); s.add_argument("--query"); s.add_argument("--all", action="store_true")
@@ -56,6 +57,10 @@ def main(argv=None):
                                                       ("query", a.query)) if v is not None}}
         rows = call("search_hotels", args)["hotels"]
         kept = rows if a.all else [r for r in rows if same_city(r["city"], a.city)]
+        if a.json:
+            print(json.dumps({"city": a.city, "rows": kept, "dropped_other_cities": len(rows) - len(kept)},
+                             ensure_ascii=False))
+            return 0
         for r in kept:
             num = lambda k, spec: "?" if r.get(k) is None else format(r[k], spec)  # new hotels lack some values
             print(f"{num('ai_rating', '.1f'):>4}  ${num('price_per_night_usd', ''):<4} "
@@ -70,7 +75,11 @@ def main(argv=None):
         r.pop("booking_links", None)  # undated affiliate searches; use hotel_verify.py for book: links
         print(json.dumps(r, indent=1, ensure_ascii=False))
     else:
-        for r in call("list_cities", {"country": a.country} if a.country else {})["cities"]:
+        cities = call("list_cities", {"country": a.country} if a.country else {})["cities"]
+        if a.json:
+            print(json.dumps({"cities": cities}, ensure_ascii=False))
+            return 0
+        for r in cities:
             print(f"{r['hotels']:5}  {r.get('avg_ai_rating') or '?':4}  {r['city']}, {r['country']}")
 
 

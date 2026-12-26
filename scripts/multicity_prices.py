@@ -168,6 +168,18 @@ def _leg_detail(fr):
     return lines
 
 
+def _leg_json(fr):
+    legs = fr.legs or []
+    return {
+        "airlines": "/".join(sorted({airline_name(l.airline) for l in legs})) if legs else "?",
+        "stops": fr.stops, "dur_min": fr.duration,
+        "depart": legs[0].departure_datetime.isoformat() if legs else None,
+        "arrive": legs[-1].arrival_datetime.isoformat() if legs else None,
+        "flight_numbers": [f"{l.airline.name.lstrip('_')}{l.flight_number}" for l in legs],
+        "self_transfer": bool(getattr(fr, "self_transfer", False)),
+    }
+
+
 def _main(argv):
     import argparse
     ap = argparse.ArgumentParser(description="Price a multi-city ticket via fli.")
@@ -181,6 +193,7 @@ def _main(argv):
                     help="only show itineraries whose leg-1 departs at/after this local hour")
     ap.add_argument("--detail", action="store_true",
                     help="show times, layovers, co2, legroom, wifi per leg")
+    ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     a = __import__("settings").fill_party(ap.parse_args(argv))
     a.currency = _cur(a.currency)
     legs = []
@@ -190,15 +203,34 @@ def _main(argv):
             raise InputError(f"bad leg {s!r}: expected DEP:ARR:YYYY-MM-DD")
         legs.append((parts[0].strip().upper(), parts[1].strip().upper(), parts[2].strip()))
     its = itineraries(legs, currency=a.currency, adults=a.adults, children=a.children, cabin=a.cabin)
+
+    def _payload(rows):
+        return {"legs": [" -> ".join(x) for x in legs], "currency": a.currency,
+                "adults": a.adults, "children": a.children, "cabin": a.cabin,
+                "itineraries": [{"total": t, "legs": [_leg_json(lr) for lr in lrs]}
+                                for t, lrs in rows[:a.top]]}
+
     if not its:
-        print("No fares (thin route or rate-limited; retry).")
+        if a.json:
+            import json
+            print(json.dumps(_payload([]), ensure_ascii=False))
+        else:
+            print("No fares (thin route or rate-limited; retry).")
         return 1
     if a.leg1_from_hour is not None:
         its = [(t, lrs) for t, lrs in its
                if lrs[0].legs and lrs[0].legs[0].departure_datetime.hour >= a.leg1_from_hour]
         if not its:
-            print(f"No itineraries with leg-1 dep >= {a.leg1_from_hour}:00")
+            if a.json:
+                import json
+                print(json.dumps(_payload([]), ensure_ascii=False))
+            else:
+                print(f"No itineraries with leg-1 dep >= {a.leg1_from_hour}:00")
             return 1
+    if a.json:
+        import json
+        print(json.dumps(_payload(its), ensure_ascii=False))
+        return 0
     label = " + ".join(f"{d}->{ar} {dt}" for d, ar, dt in legs)
     who = f"{a.adults} adult(s)" + (f" + {a.children} child(ren)" if a.children else "")
     print(f"MULTI-CITY {label}  ({a.currency}, {who}, {a.cabin})\n")
