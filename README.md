@@ -500,7 +500,8 @@ in `FFMPEG`.
 - **`--private` uses the hotel name** when a site does not give a room type. A hostel without a word
   such as "hostel" in its name can stay in the list.
 - **Google Hotels has no public API.** `hotel_fares.py` and `trip_planner.py` read its results page.
-  It does not apply the number of adults, and the output says so. When every try returns a page
+  It does not apply the number of adults, and the output says so; add `--verify` to use
+  `hotel_verify.py` for a real occupancy-aware live check (needs a browser). When every try returns a page
   with no priced hotel (blocked, consent wall or load), it raises/reports an error instead of
   treating the silence as "no hotels".
 - **`tripcom_value.py area` works best in Chinese cities.** In a test on 16 Dec 2026 it returned 16

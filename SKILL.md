@@ -99,6 +99,7 @@ python3 scripts/hotel_reviews.py "Circus Circus" "Las Vegas" --guest-photos     
 python3 scripts/hotel_watch.py "Smy Lisboa" Lisbon 2027-04-14 2027-04-17 --paid 300 --currency EUR --adults 2 --cancel-by 2027-04-10   # cron-safe; exit 3 = alert
 python3 scripts/hotelist.py search Lisbon --max-usd 150             # review pros and cons
 python3 scripts/hotel_fares.py Lisbon 2027-04-14 2027-04-17 1 8 --merchants   # Google Hotels sellers
+python3 scripts/hotel_fares.py Lisbon 2027-04-14 2027-04-17 2 8 --verify      # live room check (browser; applies adults)
 # Optional, needs a browser (scripts/browser.py finds or starts one; see README)
 python3 scripts/hotel_verify.py "Lisbon, Portugal" 2027-04-14 2027-04-17 --adults 2 --private --min-score 8   # same hotel, 3 sites
 python3 scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17   # near a metro stop

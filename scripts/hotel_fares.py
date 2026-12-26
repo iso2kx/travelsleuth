@@ -48,6 +48,7 @@ and output are byte-identical to before.
 MODES & FLAGS
 ============================================================================
   --merchants        resolve which OTA quotes each price (parallel, retried)
+  --verify           live room check via hotel_verify.py (browser; applies adults; sites' terms apply)
   --workers=N        merchant fetch concurrency (default 6; ~2x faster than 1)
   --flex[=N]         scan check-in +/-N days, same trip length, cheapest first
   --cities=A,B,C     price several cities in one process (shares page cache)
@@ -69,8 +70,9 @@ query twice) showed the exact same hotel flipping
 No encoding reliably changed prices, so nothing is sent.
 
 The CLI now prints a loud warning when adults>1, and --json reports
-"adults_applied": false. For genuine multi-occupancy pricing use
-hotel_verify.py (live Booking.com), which takes real occupancy params.
+"adults_applied": false. For genuine multi-occupancy pricing add --verify
+(live room check via hotel_verify.py, needs a browser) or run hotel_verify.py;
+both take real occupancy params.
 """
 import sys, os, re, time, base64, threading
 from datetime import date, datetime, timezone
@@ -544,7 +546,8 @@ def main(argv):
     # flags: --links --merchants --json --no-cache --flex[=N] --cities=A,B --save[=path] --workers=N --currency=XXX
     pos = [x for x in argv[3:] if not x.startswith("-")]
     flags = [x for x in argv[3:] if x.startswith("-")]
-    known = ("--links", "--merchants", "--json", "--no-cache", "--flex", "--cities", "--save", "--workers", "--currency")
+    known = ("--links", "--merchants", "--json", "--no-cache", "--flex", "--cities", "--save",
+             "--workers", "--currency", "--verify")
     for fl in flags:  # a typo such as --merchant used to be ignored without a word
         if fl.split("=", 1)[0] not in known:
             raise InputError(f"unknown option {fl!r}. Options: {' '.join(known)} (values as --flex=3)")
@@ -586,6 +589,35 @@ def main(argv):
     cities_raw = _flag_val("--cities")
     has_save = any(f == "--save" or f.startswith("--save=") for f in flags)
     save_path = _flag_val("--save", "") or None
+
+    # ---- live room check (browser via hotel_verify.py): applies adults/rooms for real ----
+    if "--verify" in flags:
+        if cities_raw or has_flex:
+            raise InputError("--verify works for one city; leave out --flex and --cities")
+        import hotel_verify as HV
+        res = HV.verify(location, checkin, checkout, currency=currency, adults=adults)
+        hotels = res.get("hotels") or []
+        rows = [{"name": h["name"], "total": h["total"], "per_night": h["per_night"],
+                 "merchant": h.get("merchant"), "score": h.get("score"),
+                 "room_type": h.get("room_type"), "url": h.get("url"),
+                 "offers": h.get("offers") or []} for h in hotels[:limit]]
+        payload = {"mode": "verify", "location": location, "checkin": checkin, "checkout": checkout,
+                   "currency": currency, "adults_requested": int(adults), "adults_applied": True,
+                   "merchants": res.get("merchants"), "hotels": rows}
+        if has_save:
+            print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
+        if as_json:
+            import json
+            print(json.dumps(payload, ensure_ascii=False))
+            return 0
+        print(f"=== {location}  {checkin} -> {checkout}  ({currency}, live room check, "
+              f"{adults} adult(s)) ===")
+        for h in rows:
+            print(f"  {currency} {h['total']:<7.0f} ({h['per_night']:>5.0f}/nt) | {h['merchant']:<10} | "
+                  f"{h['name'][:44]} | {h['room_type']}")
+            if show_links and h["url"]:
+                print(f"        {h['url']}")
+        return 0
 
     common = dict(adults=adults, limit=limit, currency=currency,
                   cache_ttl=cache_ttl, merchants=show_merchants, max_workers=workers)

@@ -800,6 +800,25 @@ def test_live_fx_with_cache_and_fallback():
     _common.cache_clear()
 
 
+def test_hotel_fares_verify_occupancy():
+    import hotel_fares as G
+    import hotel_verify as HV
+    fake = {"hotels": [{"name": "Hotel A", "total": 300, "per_night": 100, "merchant": "booking",
+                        "score": 8.5, "room_type": "private", "url": "u", "offers": []}],
+            "merchants": ["booking", "agoda"]}
+
+    def verify(location, ci, co, **kw):
+        assert kw["adults"] == 2 and kw["currency"] == "EUR", kw
+        return fake
+    with patched(HV, verify=verify):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = G.main(["Lisbon", IN, OUT, "2", "3", "EUR", "--verify", "--json"])
+        d = json.loads(buf.getvalue())
+    assert code == 0 and d["mode"] == "verify" and d["adults_applied"] is True
+    assert d["hotels"][0]["total"] == 300
+
+
 def test_dealbreakers_negation():
     import hotel_reviews as R
     revs = [{"cons": "Very quiet, not noisy at all. No bugs and no hidden fees.",
