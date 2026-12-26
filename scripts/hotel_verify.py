@@ -150,9 +150,20 @@ def _attach(port, fresh=False):
     its own websocket and request-id counter, so sessions are safe to use from separate threads."""
     tab, _c = _open_or_reuse_tab(port, fresh=fresh)
     if not fresh:
-        time.sleep(1)
-        tab = next((t for t in json.load(urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/json", timeout=5)) if t["id"] == tab["id"]), tab)
+        # the tab's target can take a moment to show in /json; poll for it instead of a blind 1 s sleep
+        end = time.time() + 2.0
+        while True:
+            try:
+                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=5))
+                found = next((t for t in tabs if t["id"] == tab["id"]), None)
+                if found:
+                    tab = found
+                    break
+            except Exception:
+                pass
+            if time.time() >= end:
+                break
+            time.sleep(0.05)
     s = _ws(tab, port)
     cdp = _mk(s)
     if fresh:

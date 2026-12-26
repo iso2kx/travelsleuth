@@ -385,11 +385,35 @@ def test_same_name_far_apart_stays_separate():
     assert len(hv._group_offers(a + c)) == 1
 
 
+def test_attach_polls_without_blind_sleep():
+    tab = {"id": "T", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/T"}
+    calls = {"json": 0}
+
+    class R:
+        def read(self):
+            return json.dumps([tab]).encode()
+
+    def urlopen(url, timeout=0):
+        calls["json"] += 1
+        return R()
+
+    class Sock:
+        def close(self):
+            pass
+
+    sent = []
+    with _patched(hv, _open_or_reuse_tab=lambda port, fresh=False: (tab, False)):
+        with _patched(hv.urllib.request, urlopen=urlopen):
+            with _patched(hv, _ws=lambda t, p: Sock(), _mk=lambda s: lambda m, p=None: sent.append(m)):
+                t, s, cdp = hv._attach(port=1)
+    assert t == tab and calls["json"] == 1 and not sent
+
+
 def main():
     tests = [test_money, test_trip_fees, test_agoda_fees, test_agoda_rows_fees_basis, test_room_match,
              test_tripcom_rows_all_in, test_group_offers_room_match_vs, test_fee_and_room_rendering,
              test_main_printout, test_verify_offline, test_agoda_error_keeps_cause, test_per_hotel_logs,
-             test_same_name_far_apart_stays_separate]
+             test_same_name_far_apart_stays_separate, test_attach_polls_without_blind_sleep]
     failed = 0
     for t in tests:
         try:
