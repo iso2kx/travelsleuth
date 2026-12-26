@@ -1,0 +1,44 @@
+name: live-canary
+
+# Gentle live check for site/markup drift. Runs weekly and on demand; not part of PR checks.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Live flight search (Google only, no Wego)
+        shell: bash
+        run: |
+          cd scripts
+          D=$(python -c "from datetime import date, timedelta; print((date.today()+timedelta(days=90)).isoformat())")
+          python best_fares.py JFK LHR "$D" --no-wego --no-cache --json > /tmp/flights.json
+          python - <<'PY'
+          import json
+          d = json.load(open("/tmp/flights.json"))
+          src = d.get("sources", {}).get("google", {})
+          assert src.get("ok"), f"google source failed: {src}"
+          print("google rows:", src.get("rows"), "note:", src.get("note"))
+          PY
+      - name: Live Google Hotels cards
+        shell: bash
+        run: |
+          cd scripts
+          CI=$(python -c "from datetime import date, timedelta; print((date.today()+timedelta(days=90)).isoformat())")
+          CO=$(python -c "from datetime import date, timedelta; print((date.today()+timedelta(days=93)).isoformat())")
+          python hotel_fares.py Lisbon "$CI" "$CO" 1 3 EUR --no-cache --json > /tmp/hotels.json
+          python - <<'PY'
+          import json
+          d = json.load(open("/tmp/hotels.json"))
+          assert d.get("hotels"), "no hotels parsed (markup drift or block)"
+          print("hotels parsed:", len(d["hotels"]))
+          PY

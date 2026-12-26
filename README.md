@@ -564,7 +564,9 @@ If you use an older copy, update it. These errors are fixed:
 
 ## Tests
 
-The tests run offline and do not call any live source.
+The tests run offline and do not call any live source. A separate weekly GitHub Actions
+workflow (`live-canary.yml`, also runnable on demand) does one gentle live flight and hotel
+search to flag site/markup drift.
 
 ```bash
 cd scripts
