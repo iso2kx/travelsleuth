@@ -707,6 +707,28 @@ def test_cache_leaves_no_temp_files():
     assert not [f for f in os.listdir(_common.CACHE_DIR) if f.endswith(".tmp")]
 
 
+def test_unified_cli():
+    import importlib
+    import travelsleuth as CLI
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CLI._main(["--help"])
+    out = buf.getvalue()
+    assert code == 0 and "flights" in out and "hotel-verify" in out and "trip" in out, out
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CLI._main(["cache", "path"])
+    assert code == 0 and buf.getvalue().strip() == _common.CACHE_DIR
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = CLI._main(["nope"])
+    assert code == 2 and "unknown command" in err.getvalue()
+    for _, cmds in CLI.GROUPS:
+        for cmd, mod_name, attr, _ in cmds:
+            mod = importlib.import_module(mod_name)
+            assert callable(getattr(mod, attr)), (cmd, mod_name, attr)
+
+
 def test_cache_tool():
     import cache as CT
     _common.cache_set(("cachetool", 1), {"x": [1, 2, 3]})

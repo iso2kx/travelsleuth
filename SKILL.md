@@ -66,6 +66,9 @@ An agent or a cron job never sees a prompt: it gets the defaults and one notice 
 Fast path: `best_fares.py --no-wego` or `--wego-budget 20` when a quick answer is enough (mark
 the answer as partial). Thorough path: full `best_fares.py`, then `hotel_verify.py` for the stay.
 
+Every command below can also be run as `python3 scripts/travelsleuth.py <name> ...`;
+`python3 scripts/travelsleuth.py --help` lists all names and summaries.
+
 ## Commands (run from the skill directory)
 ```bash
 # Flights, airline-sold fares from Google + Wego, merged by flight number (~40 s; --no-wego faster)

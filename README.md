@@ -67,6 +67,14 @@ python3 scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --min-r
 python3 scripts/best_fares.py JFK LHR 2027-03-10
 ```
 
+Or run any tool by subcommand with the unified command:
+
+```bash
+python3 scripts/travelsleuth.py --help
+python3 scripts/travelsleuth.py flights JFK LHR 2027-03-10
+python3 scripts/travelsleuth.py hotel-verify "Lisbon, Portugal" 2027-04-14 2027-04-17
+```
+
 Then set your currency and country once: `python3 scripts/settings.py init`.
 
 <details>
@@ -297,6 +305,7 @@ Use `--help` on a script to see its options.
 | `flight_prices.py`, `wego.py`, `kiwi.py`, `skiplagged.py` | Search one source only |
 | `doctor.py` | Check Python, packages, fli version, ffmpeg, browser and settings |
 | `cache.py` | Inspect its on-disk response cache or clear it |
+| `travelsleuth.py` | Run any tool by subcommand (`travelsleuth.py --help`) |
 
 <details>
 <summary><b>More example commands</b></summary>
