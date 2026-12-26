@@ -34,6 +34,7 @@ jobs:
           python test_error_envelope.py
           python test_hotel_fees.py
           python test_parser_fixtures.py
+          python test_fuzz_parsers.py
           python browser.py --selftest
           python hotel_compare.py --selftest
           python hotel_reviews.py --selftest

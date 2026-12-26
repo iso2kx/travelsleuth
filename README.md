@@ -572,6 +572,7 @@ python3 test_gflink.py
 python3 test_error_envelope.py
 python3 test_hotel_fees.py
 python3 test_parser_fixtures.py
+python3 test_fuzz_parsers.py
 ```
 
 <details>
