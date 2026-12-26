@@ -908,7 +908,9 @@ def _agoda_fee_parts(room):
 # Counts and smoking are NOT stop words: "One-Bedroom" vs "Two-Bedroom" and "Smoking" vs "Non-Smoking"
 # are different rooms. room_match compares them on their own (bed counts are taken out by _BEDS first).
 _ROOM_STOP = {"room", "rooms", "with", "and", "the", "a", "an", "bed", "beds",
-              "type", "assigned", "at", "check", "in", "on", "arrival", "view"}
+              "type", "assigned", "at", "check", "in", "on", "arrival", "view",
+              # marketing tiers that sites add or drop for the same room (bed/smoking still decide)
+              "standard", "classic", "basic"}
 _NUM_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6"}
 _SMOKING = re.compile(r"\b(non)?[\s-]?smoking\b", re.I)
 _BEDS = re.compile(r"\b(?:(\d+|one|two)\s*)?(king|queen|double|twin|single|full|bunk)s?\b", re.I)
@@ -1820,8 +1822,9 @@ def _group_offers(all_rows):
 # Bump when the result shape or meaning changes, so verify() never serves a cached result from an
 # older version (3: Trip.com all-in totals, fees_basis, room_match/room_match_vs on offers;
 # 4: stricter name matching, taxes on top counted in the ranking, star filter on every site;
-# 5: same-name hotels farther than 400 m apart stay separate).
-_RESULT_SCHEMA = 5
+# 5: same-name hotels farther than 400 m apart stay separate;
+# 6: generic tier words (standard/classic/basic) ignored by room_match).
+_RESULT_SCHEMA = 6
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,

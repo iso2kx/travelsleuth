@@ -158,6 +158,10 @@ def test_room_match():
     assert rm("Deluxe King Room Smoking", "Deluxe King Room Non-Smoking") == "room may differ"
     assert rm("Deluxe King Room Non-Smoking", "Deluxe King Room Nonsmoking") == "same room"
     assert rm("Deluxe King Room Non-Smoking", "Deluxe King Room") == "same room"   # one side silent
+    # generic tier words are dropped: 'Standard Twin' and 'Twin Room' are the same room
+    assert rm("Standard Twin", "Twin Room") == "same room"
+    assert rm("Classic Double Room", "Double Room") == "same room"
+    assert rm("Standard Double", "Standard Twin") == "room may differ"        # beds still decide
 
 
 def test_tripcom_rows_all_in():
