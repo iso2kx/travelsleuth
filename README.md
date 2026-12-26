@@ -296,6 +296,7 @@ Use `--help` on a script to see its options.
 | `tripcom_flights.py` | See the checked-bag allowance of each fare |
 | `flight_prices.py`, `wego.py`, `kiwi.py`, `skiplagged.py` | Search one source only |
 | `doctor.py` | Check Python, packages, fli version, ffmpeg, browser and settings |
+| `cache.py` | Inspect its on-disk response cache or clear it |
 
 <details>
 <summary><b>More example commands</b></summary>
@@ -409,6 +410,13 @@ Currency notes use a static USD anchor by default. Set `FTP_LIVE_FX=1` to fetch 
 
 AI agents and scheduled jobs never see the questions. They use the defaults and print one notice. To
 stop the notice, save a settings file or set `FTP_NO_SETUP=1`.
+
+## Cache
+
+Responses are cached on disk (in the temp folder; `python3 scripts/cache.py path`) so repeat runs
+are fast and do not spend rate limits. Inspect with `python3 scripts/cache.py stats` or
+`cache.py list`, and clear with `python3 scripts/cache.py clear` (`--older-than SECONDS` for aged
+entries only).
 
 <details>
 <summary><b>All settings</b></summary>

@@ -707,6 +707,29 @@ def test_cache_leaves_no_temp_files():
     assert not [f for f in os.listdir(_common.CACHE_DIR) if f.endswith(".tmp")]
 
 
+def test_cache_tool():
+    import cache as CT
+    _common.cache_set(("cachetool", 1), {"x": [1, 2, 3]})
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CT._main(["list", "--json", "--limit", "50"])
+    entries = json.loads(buf.getvalue())["entries"]
+    assert code == 0 and any(e["key"] == ["cachetool", 1] for e in entries), entries
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CT._main(["stats", "--json"])
+    st = json.loads(buf.getvalue())
+    assert code == 0 and st["entries"] >= 1 and st["bytes"] > 0
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CT._main(["clear", "--older-than", "999999", "--json"])
+    assert code == 0 and json.loads(buf.getvalue())["removed"] == 0
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = CT._main(["clear", "--json"])
+    assert code == 0 and json.loads(buf.getvalue())["removed"] >= 1
+
+
 def test_cache_survives_damage():
     _common.cache_set(("k",), [1])
     assert _common.cache_get(("k",)) == [1]

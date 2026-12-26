@@ -30,7 +30,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt      # Windows: .venv\Scripts\python
 ```
 Then use that Python in place of `python3` in every command below. Do this once.
-Run `python3 scripts/doctor.py` to check Python, packages, the fli pin, optional ffmpeg, a
+Run `python3 scripts/doctor.py
+python3 scripts/cache.py stats   # inspect cache; cache.py clear removes entries` to check Python, packages, the fli pin, optional ffmpeg, a
 browser and settings in one step (`--json` for machine-readable, `--online` to test HTTPS).
 
 ## First step: settings

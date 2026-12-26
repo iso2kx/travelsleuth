@@ -453,7 +453,7 @@ def cache_set(key, val):
         path = _key_path(key)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"ts": time.time(), "val": val}, f, ensure_ascii=False, default=str)
+            json.dump({"ts": time.time(), "key": key, "val": val}, f, ensure_ascii=False, default=str)
         os.replace(tmp, path)  # two runs at once never leave a half-written file
     except OSError:  # on Windows also when another run has the file open: its value is as new as ours
         try:
@@ -473,6 +473,49 @@ def cache_clear():
                 n += 1
     except OSError:
         pass
+    return n
+
+
+def cache_entries():
+    """List cache files with key, timestamp, age and size; damaged files are skipped."""
+    out = []
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return out
+    now = time.time()
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(CACHE_DIR, fn)
+        try:
+            st = os.stat(p)
+            with open(p, encoding="utf-8") as f:
+                blob = json.load(f)
+            ts = float(blob.get("ts") or 0)
+            val = blob.get("val")
+            out.append({"file": fn, "path": p, "ts": ts, "age": max(0.0, now - ts),
+                        "size": st.st_size, "key": blob.get("key"),
+                        "value_type": type(val).__name__,
+                        "value_len": len(val) if isinstance(val, (list, dict)) else None})
+        except (OSError, ValueError, TypeError):
+            continue
+    out.sort(key=lambda e: e["ts"], reverse=True)
+    return out
+
+
+def cache_prune(older_than=None):
+    """Delete cache entries. `older_than` in seconds: only entries at least that old (None = all).
+    Returns the number removed."""
+    n = 0
+    for e in cache_entries():
+        if older_than is not None and e["age"] < float(older_than):
+            continue
+        try:
+            os.remove(e["path"])
+            n += 1
+        except OSError:
+            pass
     return n
 
 
