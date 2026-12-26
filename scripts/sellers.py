@@ -26,9 +26,27 @@ def _table():
     if "t" not in _cache:
         try:
             with open(_DATA, encoding="utf-8") as f:
-                _cache["t"] = json.load(f)
+                t = json.load(f)
         except (OSError, ValueError):
-            _cache["t"] = {"airline_direct": [], "agencies": {}}
+            t = {"airline_direct": [], "agencies": {}}
+        t.setdefault("airline_direct", [])
+        t.setdefault("agencies", {})
+        # Per-run overrides: FTP_AIRLINE_DIRECT=lufthansa.com,ana.co.jp and
+        # FTP_AGENCIES=someota.com=Some OTA join the table without editing sellers.json.
+        direct = t["airline_direct"]
+        for d in (os.environ.get("FTP_AIRLINE_DIRECT") or "").split(","):
+            d = d.strip().lower()
+            if d and d not in direct:
+                direct.append(d)
+        for item in (os.environ.get("FTP_AGENCIES") or "").split(","):
+            item = item.strip()
+            if not item:
+                continue
+            code, _, name = item.partition("=")
+            code = code.strip().lower()
+            if code:
+                t["agencies"].setdefault(code, {"name": name.strip() or code})
+        _cache["t"] = t
     return _cache["t"]
 
 

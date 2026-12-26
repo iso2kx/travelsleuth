@@ -151,6 +151,21 @@ def test_sellers():
     keys = {k for v in data["agencies"].values() for k in v}
     assert keys <= {"name", "aliases", "note"}, f"sellers.json must carry no ratings: {keys}"
     assert "trustpilot" not in json.dumps(data).lower()
+    # wider official airline list + per-run env overrides
+    assert first_party(seller_info("swiss.com")) and first_party(seller_info("koreanair.com"))
+    import sellers as S
+    try:
+        os.environ["FTP_AIRLINE_DIRECT"] = "never-heard.example"
+        os.environ["FTP_AGENCIES"] = "myota.example=My OTA"
+        S._cache.clear()
+        assert seller_info("never-heard.example")["kind"] == "airline"
+        assert seller_info("myota.example")["name"] == "My OTA"
+        assert seller_info("myota.example")["kind"] == "agency"
+    finally:
+        os.environ.pop("FTP_AIRLINE_DIRECT", None)
+        os.environ.pop("FTP_AGENCIES", None)
+        S._cache.clear()
+    assert seller_info("never-heard.example")["kind"] == "agency"
 
 
 def test_google_fault_still_answers():

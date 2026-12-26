@@ -432,7 +432,9 @@ stop the notice, save a settings file or set `FTP_NO_SETUP=1`.
 | `sources.<name>` | Turn a source on or off, for example `set sources.wego no` |
 
 `scripts/sellers.json` lists the airlines' websites. Any other seller counts as an agency. If an
-airline's own site is hidden, add its domain to `airline_direct`.
+airline's own site is hidden, add its domain to `airline_direct`, or set
+`FTP_AIRLINE_DIRECT=lufthansa.com,ana.co.jp` for one run. `FTP_AGENCIES=site.com=Name` marks a site as
+an agency without editing the file.
 
 </details>
 
