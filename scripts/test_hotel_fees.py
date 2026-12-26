@@ -162,6 +162,8 @@ def test_room_match():
     assert rm("Standard Twin", "Twin Room") == "same room"
     assert rm("Classic Double Room", "Double Room") == "same room"
     assert rm("Standard Double", "Standard Twin") == "room may differ"        # beds still decide
+    assert rm("Private Double Room", "Double Room") == "same room"
+    assert rm("En-Suite Double Room", "Double Room") == "same room"
 
 
 def test_tripcom_rows_all_in():
@@ -239,6 +241,7 @@ def test_group_offers_room_match_vs():
     assert [h["name"] for h in hotels] == ["Secret Patio Hotel", "Casa Azul"], [h["name"] for h in hotels]
     sp = hotels[0]
     assert sp["merchant"] == "agoda" and sp["total"] == 131 and sp["cross_verified"]
+    assert sp["match_basis"] == "name only"  # only Agoda carried coordinates
     assert sp["beats_next_by"] == 29 and sp["price_spread"] == 44
     offs = {o["merchant"]: o for o in sp["offers"]}
     assert [o["merchant"] for o in sp["offers"]] == ["agoda", "tripcom", "booking"]
@@ -382,7 +385,8 @@ def test_same_name_far_apart_stays_separate():
     assert len(hv._group_offers(a + b)) == 2, hv._group_offers(a + b)
     # ~150 m apart: the same property, merged
     c = hv._normalise([row("tripcom", 38.7113, -9.1400, "110")], "tripcom", CITY, 1, "EUR")
-    assert len(hv._group_offers(a + c)) == 1
+    merged = hv._group_offers(a + c)
+    assert len(merged) == 1 and merged[0]["match_basis"] == "name+coords"
 
 
 def test_attach_polls_without_blind_sleep():

@@ -920,8 +920,9 @@ def _agoda_fee_parts(room):
 # are different rooms. room_match compares them on their own (bed counts are taken out by _BEDS first).
 _ROOM_STOP = {"room", "rooms", "with", "and", "the", "a", "an", "bed", "beds",
               "type", "assigned", "at", "check", "in", "on", "arrival", "view",
-              # marketing tiers that sites add or drop for the same room (bed/smoking still decide)
-              "standard", "classic", "basic"}
+              # marketing tiers and bathroom arrangement that sites add or drop for the same room
+              # (bed/smoking still decide; shared vs private bathroom stays distinguishable)
+              "standard", "classic", "basic", "private", "ensuite"}
 _NUM_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6"}
 _SMOKING = re.compile(r"\b(non)?[\s-]?smoking\b", re.I)
 _BEDS = re.compile(r"\b(?:(\d+|one|two)\s*)?(king|queen|double|twin|single|full|bunk)s?\b", re.I)
@@ -943,7 +944,8 @@ def _smoking(name):
 
 def _room_words(name):
     """Room-name words without bed words, smoking words or stop words; one/two -> 1/2."""
-    t = _SMOKING.sub(" ", _BEDS.sub(" ", (name or "").lower()))
+    low = re.sub(r"\ben[\s-]?suite\b", "ensuite", (name or "").lower())
+    t = _SMOKING.sub(" ", _BEDS.sub(" ", low))
     return {_NUM_WORDS.get(w, w) for w in re.findall(r"[a-z0-9]+", t) if w not in _ROOM_STOP}
 
 
@@ -1819,6 +1821,9 @@ def _group_offers(all_rows):
         primary["offers"] = offers
         primary["merchants_seen"] = sorted({o["merchant"] for o in g})
         primary["cross_verified"] = len(primary["merchants_seen"]) > 1
+        with_coords = sum(1 for o in g_offers if o.get("lat") is not None and o.get("lon") is not None)
+        primary["match_basis"] = ("name" if not primary["cross_verified"] else
+                                  "name+coords" if with_coords == len(g_offers) else "name only")
         if len(g_offers) > 1:  # between sites: a second room on the same site is not "the next price"
             primary["price_spread"] = round(_payable(g_offers[-1]) - _payable(g_offers[0]))
             primary["beats_next_by"] = round(_payable(g_offers[1]) - _payable(g_offers[0]))
@@ -1834,8 +1839,9 @@ def _group_offers(all_rows):
 # older version (3: Trip.com all-in totals, fees_basis, room_match/room_match_vs on offers;
 # 4: stricter name matching, taxes on top counted in the ranking, star filter on every site;
 # 5: same-name hotels farther than 400 m apart stay separate;
-# 6: generic tier words (standard/classic/basic) ignored by room_match).
-_RESULT_SCHEMA = 6
+# 6: generic tier words (standard/classic/basic) ignored by room_match;
+# 7: match_basis field and private/ensuite ignored by room_match).
+_RESULT_SCHEMA = 7
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,
