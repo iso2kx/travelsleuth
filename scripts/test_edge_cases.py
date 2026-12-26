@@ -364,6 +364,27 @@ def test_discover_names_what_it_could_not_check():
     assert len(rows) == 1 and list(D.discover.failed) == ["CDG"], (rows, D.discover.failed)
 
 
+def test_discover_prefilter():
+    import discover as D
+    import skiplagged as SK
+    called = []
+
+    def fares(o, c, *a, **k):
+        called.append(c)
+        return [{"price": 100.0, "airlines": "X", "stops": 0, "dur_min": 60, "depart": "10:00",
+                 "arrive": "11:00"}]
+
+    def anywhere(origin, date, ret=None, **kw):
+        return {"rows": [{"dest": "CDG", "price": 50}, {"dest": "LHR", "price": 80},
+                         {"dest": "ZZZ", "price": 10}]}
+    with patched(D, fares=fares):
+        with patched(SK, sk_anywhere=anywhere):
+            rows = D.discover("JFK", IN, dests=["LHR", "CDG", "FRA"], prefilter=1, workers=1)
+    assert called == ["CDG"], called
+    assert rows and rows[0]["dest"] == "CDG"
+    assert D.discover.prefiltered == ["LHR", "FRA"], D.discover.prefiltered
+
+
 def test_trip_total_is_never_silently_short():
     import trip_planner as T
 

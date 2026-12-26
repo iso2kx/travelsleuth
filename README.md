@@ -318,7 +318,7 @@ python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17 --verify-ho
 # One ticket with two legs
 python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
 
-# Cheap destinations in Europe
+# Cheap destinations in Europe (or --prefilter 12 for a faster shortlist)
 python3 scripts/discover.py LHR 2027-07-15 --return 2027-07-22 --region europe --max-price 600
 
 # Alert when a fare falls below 280

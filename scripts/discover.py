@@ -104,9 +104,26 @@ def _resolve_dests(regions=None, dests=None):
     return out
 
 
+def _prefilter_codes(origin, date, ret, currency, adults, codes, n):
+    """One Skiplagged anywhere call -> the N cheapest of `codes` it prices, plus the dropped ones.
+    Best-effort: on any error it returns the full list unchanged."""
+    try:
+        from skiplagged import sk_anywhere
+        r = sk_anywhere(origin, date, ret, currency=currency, adults=adults)
+        rank = {x.get("dest"): x.get("price") for x in r.get("rows") or [] if x.get("dest")}
+    except Exception:
+        return codes, []
+    known = sorted((c for c in codes if c in rank), key=lambda c: rank[c])
+    if not known:
+        return codes, []
+    keep = known[:max(1, int(n))]
+    return keep, [c for c in codes if c not in keep]
+
+
 def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
              max_price=None, max_hours=None, nonstop=False, cabin="economy",
-             adults=1, children=0, skip=None, cache_ttl=3600, on_progress=None, workers=None):
+             adults=1, children=0, skip=None, cache_ttl=3600, on_progress=None, workers=None,
+             prefilter=None):
     """Price each candidate destination from `origin` and return cheapest-first.
 
     Returns a list of dicts (one per destination that had a fare):
@@ -125,6 +142,9 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
     skip = {s.strip().upper() for s in (skip or [])} | {origin.strip().upper()}
     codes = [c for c in targets if c not in skip]
     stops = "nonstop" if nonstop else None
+    discover.prefiltered = []
+    if prefilter:
+        codes, discover.prefiltered = _prefilter_codes(origin, date, ret, currency, adults, codes, prefilter)
 
     results = []
     total = len(codes)
@@ -210,6 +230,9 @@ def _main(argv):
     ap.add_argument("--adults", type=int, default=None, help="default: your settings")
     ap.add_argument("--children", type=int, default=None, help="default: your settings")
     ap.add_argument("--skip", default=None, help="comma list of codes to exclude")
+    ap.add_argument("--prefilter", type=int, default=None, metavar="N",
+                    help="one Skiplagged anywhere call keeps only the N cheapest candidates (faster; "
+                         "may skip a destination Skiplagged does not list)")
     ap.add_argument("--top", type=int, default=20, help="max rows to show")
     ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
     ap.add_argument("--json", action="store_true")
@@ -245,17 +268,21 @@ def _main(argv):
         a.origin, a.date, ret=a.ret, regions=regions, dests=dests, currency=cur,
         max_price=a.max_price, max_hours=a.max_hours, nonstop=a.nonstop,
         cabin=a.cabin, adults=a.adults, children=a.children, skip=skip,
-        cache_ttl=0 if a.no_cache else 3600, on_progress=progress,
+        cache_ttl=0 if a.no_cache else 3600, on_progress=progress, prefilter=a.prefilter,
     )
 
     failed = discover.failed
     if a.json:
         print(json.dumps({
             "failed": failed, "origin": a.origin, "date": a.date, "ret": a.ret, "currency": cur,
-            "scanned": n, "found": len(rows), "results": rows[:a.top],
+            "scanned": n, "found": len(rows), "prefiltered": discover.prefiltered,
+            "results": rows[:a.top],
         }, ensure_ascii=False))
         return 0 if rows else 2 if failed else 1
 
+    if discover.prefiltered:
+        print(f"ℹ️ --prefilter skipped {len(discover.prefiltered)} candidate(s) "
+              f"({', '.join(discover.prefiltered)}); run without --prefilter for a full scan")
     if failed:
         print(f"\n⚠️ {len(failed)} of {n} destinations could NOT be checked (not the same as no flights): "
               f"{', '.join(failed)}. First error: {next(iter(failed.values()))}")
