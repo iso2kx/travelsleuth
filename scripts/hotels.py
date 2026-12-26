@@ -21,7 +21,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import InputError, check_dates, check_party, normalize_currency, parse_amount as _num  # noqa: E402
+from _common import (InputError, cache_get, cache_set, check_dates, check_party,  # noqa: E402
+                     normalize_currency, parse_amount as _num)
 from _mcp import McpClient, McpError  # noqa: E402
 
 WEGO_URL = "https://mcp.wego.com/public-app/v1/mcp"
@@ -61,11 +62,17 @@ def wego_city_code(query):
 
 def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1, currency="USD",
                 country="US", min_review=None, min_stars=None, max_price_night=None, pages=4,
-                property_types=None, near=None, radius_km=10):
+                property_types=None, near=None, radius_km=10, cache_ttl=3600):
     """City (or near=(lat, lon)) search, cheapest first. Up to 100 x pages hotels."""
     c = _client(WEGO_URL)
     n = nights_between(ci, co)
     check_party(adults, children, rooms)
+    key = ("wego_hotels", str(city).lower(), ci, co, adults, children, tuple(children_ages or ()), rooms,
+           currency, country, min_review, min_stars, max_price_night, pages,
+           tuple(property_types or ()), near, radius_km)
+    hit = cache_get(key, ttl=cache_ttl)
+    if hit is not None:
+        return hit
     each, extra = divmod(adults, rooms)  # 5 adults in 3 rooms = 2 + 2 + 1
     room_list = [{"adultsCount": each + (i < extra), "childrenCount": 0} for i in range(rooms)]
     if children:
@@ -121,6 +128,8 @@ def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1
                     "breakfast": "Breakfast Included" in amen or None, "seller": None,
                     "book_url": None,  # real per-room links come from wego_rooms(); see best_hotels --confirm
                     "id": h.get("id"), "search_id": sid, "km_centre": h.get("distanceToCityCentre")})
+    if out:
+        cache_set(key, out)  # never cache an empty answer: it may be a fault
     return out
 
 
@@ -173,10 +182,14 @@ def _sk_tool(*need):
     raise McpError(f"skiplagged: no tool with params {need}")
 
 
-def sk_hotels(city, ci, co, *, adults=2, children=0, rooms=1, currency="USD", limit=100):
+def sk_hotels(city, ci, co, *, adults=2, children=0, rooms=1, currency="USD", limit=100, cache_ttl=3600):
     import skiplagged as sk
     n = nights_between(ci, co)
     check_party(adults, children, rooms)
+    key = ("sk_hotels", str(city).lower(), ci, co, adults, children, rooms, currency, limit)
+    hit = cache_get(key, ttl=cache_ttl)
+    if hit is not None:
+        return hit
     sc = sk._call(_sk_tool("city", "checkin", "checkout"), {
         "city": city, "checkin": ci, "checkout": co, "limit": min(limit, 100), "sort": "price",
         "currency": currency, "numRooms": rooms, "numAdults": adults, "numChildren": children})
@@ -193,6 +206,8 @@ def sk_hotels(city, ci, co, *, adults=2, children=0, rooms=1, currency="USD", li
                     "breakfast": None, "seller": None, "book_url": h.get("deepLink"),
                     "id": int(hid) if hid.isdigit() else None,
                     "approx_fx": bool((sc.get("pricing") or {}).get("approximate"))})
+    if out:
+        cache_set(key, out)
     return out
 
 
@@ -261,13 +276,18 @@ def trivago_best_deals(hotels, currency):
 
 
 def trivago_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1, currency="USD",
-                   country="US", near=None):
+                   country="US", near=None, cache_ttl=3600):
     args = {"arrival": ci, "departure": co, "adults": adults, "rooms": rooms, "currency": currency,
             "country": country}
     n = nights_between(ci, co)
     check_party(adults, children, rooms)
     if children:
         args.update(children=children, children_ages=",".join(map(str, ages_for(children, children_ages))))
+    key = ("trivago_hotels", str(city).lower(), ci, co, adults, children, tuple(children_ages or ()),
+           rooms, currency, country, near)
+    hit = cache_get(key, ttl=cache_ttl)
+    if hit is not None:
+        return hit
     if near:
         sc = _tv_call("trivago-accommodation-radius-search", {**args, "latitude": near[0], "longitude": near[1]})
     else:
@@ -281,4 +301,6 @@ def trivago_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), room
                     "lat": h.get("latitude"), "lon": h.get("longitude"), "area": h.get("distance"),
                     "type": None, "refundable": None, "breakfast": None, "seller": best.get("advertiser"),
                     "book_url": best.get("deal_url"), "id": None})
+    if out:
+        cache_set(key, out)
     return out

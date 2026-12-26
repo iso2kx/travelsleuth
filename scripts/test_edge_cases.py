@@ -668,6 +668,24 @@ def test_depart_hour_and_empty_grid():
     raises(_common.InputError, C.grid, [], os.path.join(_common.tempfile.gettempdir(), "x.jpg"))
 
 
+def test_hotel_source_cache():
+    import hotels as H
+    calls = []
+
+    def tv(tool, args):
+        calls.append(tool)
+        return {"accommodations": [{"accommodation_name": "Cacheville Inn",
+                                    "review_rating": "8.1",
+                                    "deals": [{"price_per_stay": "300 EUR", "currency": "EUR",
+                                               "advertiser": "A", "deal_url": "u"}]}]}
+    with patched(H, _tv_call=tv):
+        r1 = H.trivago_hotels("Cacheville", IN, OUT, currency="EUR", cache_ttl=3600)
+        r2 = H.trivago_hotels("Cacheville", IN, OUT, currency="EUR", cache_ttl=3600)
+        assert len(r1) == 1 and r1 == r2 and len(calls) == 1, calls
+        H.trivago_hotels("Cacheville", IN, OUT, currency="EUR", cache_ttl=0)
+        assert len(calls) == 2
+
+
 def test_adaptive_throttle():
     import time
     from _common import _BASE_GAP_S, _gap, _last_hit
