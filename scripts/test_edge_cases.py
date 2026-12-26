@@ -800,6 +800,17 @@ def test_live_fx_with_cache_and_fallback():
     _common.cache_clear()
 
 
+def test_dealbreakers_negation():
+    import hotel_reviews as R
+    revs = [{"cons": "Very quiet, not noisy at all. No bugs and no hidden fees.",
+             "date": "2026-01-01", "rating": 8},
+            {"cons": "No hot water and no wifi. Not clean room.", "date": "2026-01-02", "rating": 5}]
+    p = {x["problem"]: x for x in R.dealbreakers(revs)["problems"]}
+    assert "noise" not in p and "bugs" not in p and "fees" not in p, p
+    assert p["shower or water"]["count"] == 1 and p["wifi"]["count"] == 1
+    assert p["dirt or smell"]["count"] == 1 and "not clean" in p["dirt or smell"]["quote"].lower()
+
+
 def test_hotel_watch_verify_source():
     import hotel_watch as HW
     import hotel_verify as HV

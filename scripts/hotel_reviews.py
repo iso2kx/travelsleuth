@@ -66,7 +66,7 @@ TRIP_PAGE = 100      # Trip.com returns at most 100 reviews per call (tested 202
 TRIP_LOW = 6         # Trip.com: only reviews rated <= this count as complaints
 MAX_KM = 1.0         # Wego and Trip.com map points must be this close
 CACHE_TTL = 24 * 3600  # check() results are reused for this long
-CACHE_VER = 2        # bump when the shape or the matching rules of check() change
+CACHE_VER = 3        # bump when the shape or the matching rules of check() change
 NAME_ONLY = "name only, position not checked"
 FEW_REVIEWS = 20     # below this, "none found" is not a clean bill
 
@@ -86,6 +86,28 @@ DEALBREAKERS = {
     "wifi": r"wi-?fi|internet",
 }
 _NOTHING = re.compile(r"^\W*(nothing|none|n/?a|no complaints?|all good|-+)\W*$", re.I)
+# Negation only where "no X" means the problem is absent. Not for water/a-c/lifts/wifi, where
+# "no hot water" / "no wifi" / "no lift" IS the complaint.
+_NEGATABLE = {"noise", "smoke", "bugs", "dirt or smell", "staff", "fees", "safety", "building work"}
+# Immediate negation only ('not noisy', 'no sign of bugs'); a negation in an earlier clause does not count.
+_NEG_BEFORE = re.compile(
+    r"(?:\b(?:no|not|never|without|zero|free\s+(?:of|from))\b\s+(?:[a-z][a-z-]*\s+){0,2})$", re.I)
+
+
+def _match_ok(text, start):
+    """The match at `start` is a real hit unless it is negated ('not noisy', 'no bugs')."""
+    prefix = text[max(0, start - 32):start]
+    return not _NEG_BEFORE.search(prefix)
+
+
+def _first_hit(text, rx, negatable):
+    """First non-negated match of rx in text, or None."""
+    if not text or _NOTHING.match(text):
+        return None
+    for m in rx.finditer(text):
+        if not negatable or _match_ok(text, m.start()):
+            return m
+    return None
 
 
 # ---------------------------------------------------------------- matching names
@@ -254,15 +276,15 @@ def wego_reviews(hotel_id, n=150, call=None):
     return out[:n]
 
 
-def _quote(text, rx, width=160):
-    """The sentence of `text` that matches, shortened to `width` characters around the match."""
+def _quote(text, rx, negatable=False, width=160):
+    """The sentence of `text` that matches, shortened to `width` characters around the match.
+    Negated mentions are skipped so the quote shows the actual complaint."""
     for s in re.split(r"(?<=[.!?])\s+|\n+", text):
-        m = rx.search(s)
+        m = _first_hit(s, rx, negatable)
         if m:
             s = s.strip()
             if len(s) <= width:
                 return s
-            m = rx.search(s)
             a = max(0, min(m.start() - width // 3, len(s) - width + 2))
             cut = s[a:a + width - 2].strip()
             return ("…" if a else "") + cut + ("…" if a + width - 2 < len(s) else "")
@@ -272,12 +294,14 @@ def _quote(text, rx, width=160):
 def dealbreakers(reviews, older=None):
     """reviews -> {"read", "first", "last", "problems": [{problem, count, pct, newest, quote, repeated}]}.
     A review counts once per problem, and only for text in its 'cons' part. `older`: extra low-rated
-    reviews older than `reviews`; they add an "older" count but do not change count or pct."""
+    reviews older than `reviews`; they add an "older" count but do not change count or pct.
+    Negated mentions ('not noisy', 'no bugs') do not count for the problems where absence is good."""
     read = len(reviews)
     probs = []
     for name, pat in DEALBREAKERS.items():
         rx = re.compile(pat, re.I)
-        hit = lambda r: r["cons"] and not _NOTHING.match(r["cons"]) and rx.search(r["cons"])
+        negatable = name in _NEGATABLE
+        hit = lambda r: _first_hit(r["cons"], rx, negatable) is not None
         hits = [r for r in reviews if hit(r)]
         old = [r for r in older or [] if hit(r)]
         if not hits and not old:
@@ -285,7 +309,7 @@ def dealbreakers(reviews, older=None):
         top = sorted(hits or old, key=lambda r: r["date"], reverse=True)[0]
         pct = round(100 * len(hits) / read, 1) if read else 0.0
         p = {"problem": name, "count": len(hits), "pct": pct, "newest": top["date"],
-             "rating": top["rating"], "quote": _quote(top["cons"], rx),
+             "rating": top["rating"], "quote": _quote(top["cons"], rx, negatable),
              "repeated": len(hits) >= 3 and pct >= 5}
         if old:
             p.update(older=len(old), oldest=min(r["date"] for r in old))
