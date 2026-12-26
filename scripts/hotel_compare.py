@@ -42,7 +42,8 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import InputError, check_dates, check_party, fold, parse_amount as _num, run_cli  # noqa: E402
+from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
+                     parse_amount as _num, run_cli)
 
 UA = {"User-Agent": "travelsleuth/1.0"}
 CELL_W, PHOTO_H, TEXT_H, COLS = 420, 280, 92, 4
@@ -115,12 +116,17 @@ def add_hotelist(rows, city):
     from concurrent.futures import ThreadPoolExecutor
 
     def one(r):
-        try:
-            h = hotelist.call("get_hotel", {"hotel": r["name"], "city": city})
-        except SystemExit:
-            return r  # not on Hotelist, or the daily limit is used up
-        except Exception:
-            return r
+        key = ("hotelist_get_hotel", fold(city).strip(), fold(r["name"]).strip())
+        h = cache_get(key, ttl=7 * 24 * 3600)  # Hotelist allows 50 lookups/day; cache a week
+        if h is None:
+            try:
+                h = hotelist.call("get_hotel", {"hotel": r["name"], "city": city})
+            except SystemExit:
+                return r  # not on Hotelist, or the daily limit is used up
+            except Exception:
+                return r
+            if isinstance(h, dict) and h.get("name"):
+                cache_set(key, h)
         if not isinstance(h, dict) or not h.get("name"):
             return r
         if not same_hotel(r["name"], h["name"], city):

@@ -858,6 +858,42 @@ def test_hotel_fares_verify_occupancy():
     assert d["children_applied"] is True and d["hotels"][0]["total"] == 300
 
 
+def test_rate_limit_caches():
+    import hotel_compare as C
+    import hotelist
+    calls = []
+
+    def fake_hotelist(tool, args):
+        calls.append(args)
+        return {"name": "Cache Hotel", "ai_rating": 8.5, "rating_breakdown": {"cleanliness": 9},
+                "pros": ["ok"], "cons": [], "url": "u"}
+    rows = [{"name": "Cache Hotel"}]
+    with patched(hotelist, call=fake_hotelist):
+        C.add_hotelist(rows, "HotelistCacheCity")
+        C.add_hotelist([{"name": "Cache Hotel"}], "HotelistCacheCity")
+    assert len(calls) == 1 and rows[0]["hotelist"]["ai_rating"] == 8.5
+
+    import wego as W
+    trip = {"tripId": "id:A~17~0215~0935-B~4U~1200", "pricePerPerson": 100,
+            "legs": [{"stopsCount": 0, "departureTime": "10:00", "arrivalTime": "12:00",
+                      "durationMinutes": 120, "airlineName": "X", "arrivalAirportCode": "BBB",
+                      "departureAirportCode": "AAA", "airlineCode": "BA"}],
+            "handoffUrl": "https://x/?integration_code=ba.com"}
+    resp = {"search": {"id": "s"}, "status": "complete", "trips": [trip],
+            "metadata": {"totalCandidates": 1}, "filterOptions": {"bookingSites": [], "airlines": []}}
+
+    class Fake:
+        n = 0
+
+        def call(self, tool, args):
+            Fake.n += 1
+            return resp
+    with patched(W, _c=lambda: Fake()):
+        r1 = W.wego_flights("AAA", "BBB", IN, currency="USD", cache_ttl=3600)
+        r2 = W.wego_flights("AAA", "BBB", IN, currency="USD", cache_ttl=3600)
+    assert Fake.n == 1 and r1["rows"] == r2["rows"] and len(r1["rows"]) == 1
+
+
 def test_dealbreakers_negation():
     import hotel_reviews as R
     revs = [{"cons": "Very quiet, not noisy at all. No bugs and no hidden fees.",
@@ -867,6 +903,9 @@ def test_dealbreakers_negation():
     assert "noise" not in p and "bugs" not in p and "fees" not in p, p
     assert p["shower or water"]["count"] == 1 and p["wifi"]["count"] == 1
     assert p["dirt or smell"]["count"] == 1 and "not clean" in p["dirt or smell"]["quote"].lower()
+    clean = [{"cons": "Non-smoking room and a smoke-free property. It didn't smell and wasn't noisy.",
+              "date": "2026-01-03", "rating": 9}]
+    assert R.dealbreakers(clean)["problems"] == []
 
 
 def test_hotel_watch_verify_source():

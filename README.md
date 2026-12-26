@@ -526,7 +526,7 @@ in `FFMPEG`.
 - **`hotel_watch.py` uses Trivago's cheapest price** (or Wego with `--wego`, or live sites with
   `--verify`). It can come from a different seller or room, and can leave out fees paid at the hotel.
   Compare the room and the cancellation terms before you rebook.
-- **Hotelist allows 50 hotel lookups per day.**
+- **Hotelist allows 50 hotel lookups per day.** `hotel_compare.py` caches each lookup for 7 days.
 
 </details>
 
@@ -547,8 +547,8 @@ in `FFMPEG`.
 - **A full search takes about 40 seconds,** because Wego collects prices from many sellers.
   `--wego-budget 20` uses the prices that arrive within 20 seconds. In a test, that missed fares that
   were up to 11 cheaper.
-- **Wego allows about 10 new searches per minute and 500 per day.** Do not run one search per date or
-  per airport in a loop.
+- **Wego allows about 10 new searches per minute and 500 per day.** Complete searches are cached for
+  1 h (`wego.py --no-cache` bypasses the cache). Do not run one search per date or per airport in a loop.
 - **The airline list has about 95 sites.** The tool also matches a seller's domain to the airline
   names in the search. An airline that it misses is hidden as an agency; add its domain or set
   `FTP_AIRLINE_DIRECT` for one run. Contributions are welcome.

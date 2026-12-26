@@ -96,7 +96,7 @@ def _wego(dep, arr, date, ret, o):
     from wego import wego_flights
     r = wego_flights(dep, arr, date, ret, currency=o["currency"], site=o["site"], adults=o["adults"],
                      children=o["children"], cabin=o["cabin"], direct_only=o["direct_only"],
-                     budget_s=o.get("wego_budget"))
+                     budget_s=o.get("wego_budget"), cache_ttl=o["cache_ttl"])
     o["_wego_partial"] = bool(r.get("partial"))
     return [{**x, "self_transfer": None, "direct": first_party(x["seller_info"])} for x in r["rows"]]
 

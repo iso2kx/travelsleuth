@@ -66,7 +66,7 @@ TRIP_PAGE = 100      # Trip.com returns at most 100 reviews per call (tested 202
 TRIP_LOW = 6         # Trip.com: only reviews rated <= this count as complaints
 MAX_KM = 1.0         # Wego and Trip.com map points must be this close
 CACHE_TTL = 24 * 3600  # check() results are reused for this long
-CACHE_VER = 3        # bump when the shape or the matching rules of check() change
+CACHE_VER = 4        # bump when the shape or the matching rules of check() change
 NAME_ONLY = "name only, position not checked"
 FEW_REVIEWS = 20     # below this, "none found" is not a clean bill
 
@@ -91,13 +91,18 @@ _NOTHING = re.compile(r"^\W*(nothing|none|n/?a|no complaints?|all good|-+)\W*$",
 _NEGATABLE = {"noise", "smoke", "bugs", "dirt or smell", "staff", "fees", "safety", "building work"}
 # Immediate negation only ('not noisy', 'no sign of bugs'); a negation in an earlier clause does not count.
 _NEG_BEFORE = re.compile(
-    r"(?:\b(?:no|not|never|without|zero|free\s+(?:of|from))\b\s+(?:[a-z][a-z-]*\s+){0,2})$", re.I)
+    r"(?:\b(?:no|not|never|without|zero|non|free\s+(?:of|from))\b[\s-]*(?:[a-z][a-z-]*\s+){0,2}"
+    r"|\b\w+n['\u2019]t\s+(?:[a-z][a-z-]*\s+){0,2})$", re.I)
+_SMOKE_FREE = re.compile(r"^[- ]?free\b", re.I)
 
 
-def _match_ok(text, start):
-    """The match at `start` is a real hit unless it is negated ('not noisy', 'no bugs')."""
+def _match_ok(text, start, end):
+    """The match is a real hit unless negated ('not noisy', 'non-smoking', \"didn't smell\",
+    'smoke-free')."""
     prefix = text[max(0, start - 32):start]
-    return not _NEG_BEFORE.search(prefix)
+    if _NEG_BEFORE.search(prefix):
+        return False
+    return not _SMOKE_FREE.match(text[end:end + 8])
 
 
 def _first_hit(text, rx, negatable):
@@ -105,7 +110,7 @@ def _first_hit(text, rx, negatable):
     if not text or _NOTHING.match(text):
         return None
     for m in rx.finditer(text):
-        if not negatable or _match_ok(text, m.start()):
+        if not negatable or _match_ok(text, m.start(), m.end()):
             return m
     return None
 

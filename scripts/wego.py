@@ -31,7 +31,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import airports, check_dates, check_party, run_cli  # noqa: E402
+from _common import airports, cache_get, cache_set, check_dates, check_party, run_cli  # noqa: E402
 from _mcp import McpClient, McpError, flight_key  # noqa: E402
 from sellers import seller_info, badge, first_party, legend  # noqa: E402
 
@@ -59,13 +59,23 @@ def _keys(trip_id):
 
 
 def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1, children=0,
-                 cabin="economy", page_size=50, max_reads=6, direct_only=False, max_stops=None, budget_s=None):
-    """Cheapest-first rows. key = outbound flight numbers, then '|' and the return flights."""
+                 cabin="economy", page_size=50, max_reads=6, direct_only=False, max_stops=None, budget_s=None,
+                 cache_ttl=3600):
+    """Cheapest-first rows. key = outbound flight numbers, then '|' and the return flights.
+    Complete searches are cached (1 h by default; 0 bypasses) to save Wego's daily quota."""
     currency = _cur(currency)
     site = (site or __import__('settings').get('country') or 'US').upper()
     check_dates(date, ret)
     check_party(adults, children)
     airports(dep), airports(arr)
+    cache_key = ("wego_flights", dep.upper(), arr.upper(), date, ret, currency.upper(), site, adults,
+                 children, cabin, page_size, direct_only, max_stops)
+    hit = cache_get(cache_key, ttl=cache_ttl)
+    if hit is not None:
+        for row in hit.get("rows") or []:  # JSON turns tuple keys into lists; restore them
+            if isinstance(row.get("key"), list):
+                row["key"] = tuple(row["key"])
+        return hit
     c = _c()
     new = {"from": dep.upper(), "to": arr.upper(), "fromDate": date, "adultsCount": adults}
     if ret:
@@ -143,10 +153,13 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
                      "book_url": t.get("handoffUrl")})
     rows.sort(key=lambda r: r["price"])
     meta = sc.get("metadata") or {}
-    return {"rows": rows, "status": sc.get("status"), "reads": reads, "total": meta.get("totalCandidates"),
-            "partial": sc.get("status") != "complete", "search_id": sid, "direct_only": bool(direct_only and options),
-            "sellers": [{"code": o["code"], "from": o.get("price"),
-                         "info": seller_info(o["code"], o.get("name"), airline_names)} for o in options]}
+    out = {"rows": rows, "status": sc.get("status"), "reads": reads, "total": meta.get("totalCandidates"),
+           "partial": sc.get("status") != "complete", "search_id": sid, "direct_only": bool(direct_only and options),
+           "sellers": [{"code": o["code"], "from": o.get("price"),
+                        "info": seller_info(o["code"], o.get("name"), airline_names)} for o in options]}
+    if out["rows"] and not out["partial"]:
+        cache_set(cache_key, out)  # complete answers only; a partial answer must refresh next time
+    return out
 
 
 def _main(argv):
@@ -163,13 +176,15 @@ def _main(argv):
     ap.add_argument("--agencies", action="store_true", help="also travel agencies (labelled)")
     ap.add_argument("--sellers", action="store_true", help="list every seller in this search: airline or agency")
     ap.add_argument("--top", type=int, default=10); ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-cache", action="store_true", help="always ask Wego (ignore the 1 h cache)")
     a = __import__("settings").fill_party(ap.parse_args(argv))
     a.direct_only = False if a.agencies else (a.direct_only or bool(__import__("settings").get("direct_only")))
     a.currency = _cur(a.currency)
     a.site = (a.site or __import__('settings').get('country') or 'US').upper()
     try:
         r = wego_flights(a.dep, a.arr, a.date, a.ret, currency=a.currency, site=a.site, adults=a.adults,
-                         children=a.children, cabin=a.cabin, direct_only=a.direct_only)
+                         children=a.children, cabin=a.cabin, direct_only=a.direct_only,
+                         cache_ttl=0 if a.no_cache else 3600)
     except McpError as e:
         print(f"WEGO ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2
     if a.json:
