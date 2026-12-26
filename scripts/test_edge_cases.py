@@ -819,6 +819,13 @@ def test_google_hotels_adults_encoded():
     ts = G.build_ts("Lisbon", IN, OUT, "EUR", adults=2, children_ages=(5,))
     b = base64.urlsafe_b64decode(ts + "=" * (-len(ts) % 4))
     assert b.count(marker) == 2 and b.count(child_marker) == 1
+    # field 2.2 marks a customised party (0 only for the default 2 adults)
+    one_adult = base64.urlsafe_b64decode(G.build_ts("Lisbon", IN, OUT, "EUR", adults=1)
+                                         + "=" * (-len(G.build_ts("Lisbon", IN, OUT, "EUR", adults=1)) % 4))
+    assert G._ld(2, marker + G._vint(2, 1)) in one_adult
+    two_adults = base64.urlsafe_b64decode(G.build_ts("Lisbon", IN, OUT, "EUR", adults=2)
+                                          + "=" * (-len(G.build_ts("Lisbon", IN, OUT, "EUR", adults=2)) % 4))
+    assert G._ld(2, marker + marker + G._vint(2, 0)) in two_adults
     raises(_common.InputError, G.build_ts, "Lisbon", IN, OUT, "EUR", children_ages=(18,))
     calls = []
 
@@ -906,6 +913,10 @@ def test_dealbreakers_negation():
     clean = [{"cons": "Non-smoking room and a smoke-free property. It didn't smell and wasn't noisy.",
               "date": "2026-01-03", "rating": 9}]
     assert R.dealbreakers(clean)["problems"] == []
+    words = [{"cons": "We were a party of 2; the smoke alarm worked and the room smelled nice. "
+                       "Stainless steel kettle.",
+              "date": "2026-01-04", "rating": 9}]
+    assert R.dealbreakers(words)["problems"] == [], R.dealbreakers(words)
 
 
 def test_hotel_watch_verify_source():

@@ -67,8 +67,9 @@ followed by `2: 0`. Captured in the browser: 1 adult had 1 marker, the default 2
 had 2, and 3/4 adults had 3/4. Live check (Lisbon, 3 nights, EUR, same request):
 cheapest whole-stay prices were ~64 (1 adult), ~130-143 (2 adults) and ~259
 (4 adults), so the markers really change room pricing. A child is the same marker with {1: 2, 2: age}
-(verified age 12 in a captured URL). Field 2's second value (0/1) and rooms are
-not mapped yet (the Google Hotels UI has no rooms selector).
+(verified age 12 in a captured URL). Field 2's second value is 0 for the default
+2 adults and 1 once the party is customised; rooms are not mapped (the Google
+Hotels UI has no rooms selector).
 
 `adults` now reaches the request, is part of the cache key, and --json reports
 "adults_applied": true. For room-level details and fees use --verify (live room
@@ -106,12 +107,14 @@ def build_ts(location, checkin, checkout, currency="USD", place_id="", adults=2,
     y2, m2, d2 = map(int, checkout.split("-"))
     nights = max(1, (date(y2, m2, d2) - date(y1, m1, d1)).days)
     markers = b"".join(_ld(1, _vint(1, 3)) for _ in range(max(1, int(adults))))
-    for age in children_ages or ():
-        age = int(age)
+    kid_ages = tuple(int(a) for a in (children_ages or ()))
+    for age in kid_ages:
         if not 0 <= age <= 17:
             raise InputError(f"child age must be 0-17, got {age}")
         markers += _ld(1, _vint(1, 2) + _vint(2, age))  # child: {1: 2, 2: age}
-    f2 = markers + _vint(2, 0)
+    # Field 2.2 is 0 for Google's default 2 adults and 1 once the party is customised (UI capture).
+    custom = not (int(adults) == 2 and not kid_ages)
+    f2 = markers + _vint(2, 1 if custom else 0)
     loc_fields = (_ld(6, place_id.encode()) if place_id else b"") + _ld(7, location.encode())
     loc = _ld(2, loc_fields) + _ld(3, b"")
     dates = _ld(2, _ld(2, _ymd(1, y1, m1, d1) + _ymd(2, y2, m2, d2) + _vint(3, nights)) + _ld(6, _vint(1, 1)))

@@ -66,16 +66,16 @@ TRIP_PAGE = 100      # Trip.com returns at most 100 reviews per call (tested 202
 TRIP_LOW = 6         # Trip.com: only reviews rated <= this count as complaints
 MAX_KM = 1.0         # Wego and Trip.com map points must be this close
 CACHE_TTL = 24 * 3600  # check() results are reused for this long
-CACHE_VER = 4        # bump when the shape or the matching rules of check() change
+CACHE_VER = 5        # bump when the shape or the matching rules of check() change
 NAME_ONLY = "name only, position not checked"
 FEW_REVIEWS = 20     # below this, "none found" is not a clean bill
 
 # problem -> regex on the "disliked" text of a review
 DEALBREAKERS = {
-    "noise": r"\bnois[ey]|\bloud\b|thin walls?|can hear|could hear|slamming|\bmusic\b|\bparty\b",
-    "smoke": r"\bsmok(e|ed|ing|y)\b|cigar|cigarette|\bweed\b|marijuana",
+    "noise": r"\bnois[ey]|\bloud\b|thin walls?|can hear|could hear|slamming|\bmusic\b|\bparty\b(?!\s+of\b)",
+    "smoke": r"\bsmok(?:e|ed|ing|y)\b(?!\s*(?:alarm|detector))|cigar|cigarette|\bweed\b|marijuana",
     "bugs": r"bed ?bugs?|cockroach|\broach(es)?\b|\bants\b|insects?|\bbugs?\b|\bmice\b|\brats?\b|fleas|bites?\b",
-    "dirt or smell": r"dirty|filthy|stain|\bmou?ld|\bsmell|odou?r|musty|\bhairs? (in|on)\b|not clean|unclean",
+    "dirt or smell": r"dirty|filthy|\bstain(?:s|ed)?\b|\bmou?ld|\bsmell(?:s|ed|ing)?\b(?!\s+(?:nice|good|great|clean|fresh|lovely))|odou?r|musty|\bhairs? (in|on)\b|not clean|unclean",
     "air conditioning": r"\bair ?con|\ba/c\b|\bac\b|aircon|too hot|very hot|stuffy|\bheating\b|freezing",
     "shower or water": r"shower|hot water|water pressure|\bdrain|\bleak|toilet",
     "staff": r"\brude\b|unfriendly|unhelpful|unprofessional|\bimpolite\b",
