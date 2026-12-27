@@ -54,17 +54,38 @@ def km(a, b):
 
 
 # ---------- area search ----------
-def resolve_poi(keyword):
-    """keyword -> (poiId, lat, lon, name) via Trip.com's own suggest API (prefers a metro-station hit)."""
+def filter_near(rows, lat, lon, max_km=None):
+    """Rows with coordinates, each tagged with km from (lat, lon); drop rows without coords or outside max_km."""
+    out = []
+    for r in rows:
+        if r.get("lat") is None or r.get("lon") is None:
+            continue
+        d = km((r["lat"], r["lon"]), (lat, lon))
+        if max_km is not None and d > float(max_km):
+            continue
+        out.append({**r, "km": round(d, 2)})
+    return out
+
+
+def resolve_poi(keyword, city=None):
+    """keyword -> (poiId, lat, lon, name) via Trip.com's own suggest API (prefers a metro-station hit).
+
+    Passing city makes ambiguous names resolve in that city ("Opera House" + Sydney -> Sydney
+    Opera House, not Ho Chi Minh City's Opera House Metro Station)."""
+    queries = [f"{keyword}, {city}", keyword] if city else [keyword]
     tab, cdp = _tab()
     try:
         cdp("Page.enable", {})
         cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/?locale={hv._locale()}&curr={CUR}"}); time.sleep(7)
-        body = {"queryInfo": {"keyword": keyword, "actionType": "destination"},
-                "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-XX", "currency": "USD", "isSSR": False}}
-        js = ("(async()=>{const r=await fetch('/restapi/soa2/34951/getHotelKeywords',{method:'POST',credentials:'include',"
-              "headers:{'content-type':'application/json'},body:" + json.dumps(json.dumps(body)) + "});return JSON.stringify(await r.json())})()")
-        ks = (((json.loads(_ev(cdp, js)).get("data") or {}).get("mainKeywordList") or {}).get("keywords")) or []
+        ks = []
+        for q in queries:
+            body = {"queryInfo": {"keyword": q, "actionType": "destination"},
+                    "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-XX", "currency": "USD", "isSSR": False}}
+            js = ("(async()=>{const r=await fetch('/restapi/soa2/34951/getHotelKeywords',{method:'POST',credentials:'include',"
+                  "headers:{'content-type':'application/json'},body:" + json.dumps(json.dumps(body)) + "});return JSON.stringify(await r.json())})()")
+            ks = (((json.loads(_ev(cdp, js)).get("data") or {}).get("mainKeywordList") or {}).get("keywords")) or []
+            if ks:
+                break
     finally:
         _close(tab)
     hits = []
@@ -75,29 +96,76 @@ def resolve_poi(keyword):
             hits.append((c.get("tripType"), str(c.get("keywordId")), float(g["latitude"]), float(g["longitude"]), c.get("keyword")))
     if not hits:
         raise SystemExit(f"no area POI for {keyword!r}: try the metro-station name")
-    hits.sort(key=lambda h: h[0] != "MT")                         # metro station first
+    if re.search(r"(?i)station|metro|subway|underground|train|ferry|bus|airport", keyword):
+        hits.sort(key=lambda h: h[0] != "MT")                     # station first when asked for one
+    else:
+        hits.sort(key=lambda h: (h[0] == "MT", h[0] not in ("LM", "Z", "N")))  # area/landmark first
     return hits[0][1:]
 
 
-def area(city, keyword, ci, co, top, max_pages):
-    pid, lat, lon, name = resolve_poi(keyword)
+def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None):
+    """Hotels near a POI, with a country-independent fallback.
+
+    Trip.com's own POI filter (`50~<id>*50*<lat|lon|name|id|2>`) returns hotels in China but
+    returns nothing for cities outside it. When that happens, search the city normally and keep
+    the hotels within max_km of the resolved point. Returns a dict; prints nothing.
+
+    poi may be an already-resolved {"id", "lat", "lon", "name"} dict (area_search supplies one
+    when the caller gave --near); without an id the server POI filter is skipped."""
+    if poi and poi.get("lat") is not None and poi.get("lon") is not None:
+        pid = str(poi.get("id") or "")
+        lat, lon, name = poi["lat"], poi["lon"], poi.get("name") or keyword
+    else:
+        pid, lat, lon, name = resolve_poi(keyword, city)
     nights = check_dates(ci, co, hotel=True)  # calendar days: seconds // 86400 lost a night when clocks go forward
-    val = urllib.parse.quote(f"{lat}|{lon}|{name}|{pid}|2")
-    orig = hv._tripcom_list_filters
-    hv._tripcom_list_filters = lambda *a, **k: orig(*a, **k) + f",50~{pid}*50*{val}"   # keep cheapest sort, add POI scope
-    try:
-        rows, err, url = hv._tripcom_scrape(city, ci, co, CUR, 1, 1, 0, nights, PORT,
-                                            private_only=True, min_score=8, max_pages=max_pages)
-    finally:
-        hv._tripcom_list_filters = orig
-    print(f"POI {name} ({pid}) {lat},{lon} | {len(rows)} rows | err={err}")
-    # Trip.com's 'private' list filter still lets dorm beds through (a hostel quad dorm, Oct 2026)
-    rows = [r for r in rows if r.get("lat") and r.get("room_type") != "dorm"
-            and not hv.DORM.search((r.get("room_name") or "") + " " + (r.get("unit") or ""))]
+    rows, err, url = [], None, ""
+    def clean(rs):
+        # Trip.com's 'private' list filter still lets dorm beds through (a hostel quad dorm, Oct 2026)
+        rs = [r for r in rs if r.get("lat") and r.get("room_type") != "dorm"
+              and not hv.DORM.search((r.get("room_name") or "") + " " + (r.get("unit") or ""))]
+        return filter_near(rs, lat, lon, max_km)
+
+    def try_scrape(extra_filter):
+        orig = hv._tripcom_list_filters
+        if extra_filter:
+            hv._tripcom_list_filters = lambda *a, **k: orig(*a, **k) + extra_filter
+        try:
+            return hv._tripcom_scrape(city, ci, co, CUR, 1, 1, 0, nights, PORT,
+                                      private_only=True, min_score=8, max_pages=max_pages)
+        finally:
+            hv._tripcom_list_filters = orig
+
+    fallback = False
+    if pid:
+        # Chinese/legacy POI scope.
+        val = urllib.parse.quote(f"{lat}|{lon}|{name}|{pid}|2")
+        rows, err, url = try_scrape(f",50~{pid}*50*{val}")
+        rows = clean(rows)
+    if pid and not rows:
+        # International zone/landmark scope captured from Trip.com's own UI (Times Square, NYC):
+        # 50~8~<id>*8*<id>~lat~lon~1. Works for zones/landmarks, not every station.
+        rows, err, url = try_scrape(f",50~8~{pid}*8*{pid}~{lat}~{lon}~1")
+        rows = clean(rows)
+    if not rows:
+        fallback = True
+        rows, err, url = try_scrape(None)
+        rows = clean(rows)
+    return {"poi": {"id": pid, "lat": lat, "lon": lon, "name": name}, "rows": rows,
+            "err": err, "url": url, "fallback": fallback}
+
+
+def area(city, keyword, ci, co, top, max_pages, max_km=2.0):
+    res = area_rows(city, keyword, ci, co, max_pages=max_pages, max_km=max_km)
+    p = res["poi"]
+    rows, err = res["rows"], res["err"]
+    if res["fallback"]:
+        print(f"POI filter has no results here; searched the city and kept hotels within {max_km:g} km of {p['name']}")
+    print(f"POI {p['name']} ({p['id']}) {p['lat']},{p['lon']} | {len(rows)} rows | err={err}")
     for r in sorted(rows, key=lambda r: r["total"])[:top]:
+        hid = r["url"].split("hotelId=")[1].split("&")[0] if "hotelId=" in (r.get("url") or "") else "?"
         print(f"{CUR} {r['total']:>5} | {r.get('score')}/{r.get('review_count') or 0:>5} | cln {(r.get('subscores') or {}).get('Cleanliness')}"
-              f" | {km((r['lat'], r['lon']), (lat, lon)):4.1f}km | cxl {'Y' if r.get('free_cancellation') else 'n'}"
-              f" | id {r['url'].split('hotelId=')[1].split('&')[0]} | {r['name'][:48]} | {(r.get('room_name') or r.get('unit') or '')[:32]}")
+              f" | {r.get('km', 0):4.1f}km | cxl {'Y' if r.get('free_cancellation') else 'n'}"
+              f" | id {hid} | {r['name'][:48]} | {(r.get('room_name') or r.get('unit') or '')[:32]}")
     return rows
 
 
@@ -259,6 +327,7 @@ def main(argv):
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("area"); a.add_argument("city"); a.add_argument("keyword"); a.add_argument("checkin"); a.add_argument("checkout")
     a.add_argument("--top", type=int, default=30); a.add_argument("--pages", type=int, default=10); a.add_argument("--json")
+    a.add_argument("--km", type=float, default=2.0, help="radius for the city fallback when Trip.com has no POI filter (default 2)")
     i = sp.add_parser("inspect"); i.add_argument("checkin"); i.add_argument("checkout"); i.add_argument("ids", nargs="+")
     i.add_argument("--photos", action="store_true"); i.add_argument("--json")
     sp.add_parser("selftest")
@@ -274,12 +343,14 @@ def main(argv):
         if getattr(x, "photos", False) and not shutil.which(FF):
             raise InputError(f"--photos needs ffmpeg, and {FF!r} was not found: install it or set FFMPEG")
         import settings as _S
+        if x.cmd == "area" and x.km <= 0:
+            raise InputError(f"--km must be greater than 0, got {x.km}")
         CUR = _S.cur(x.currency)
         PORT = hv._port(x.port)
     if x.cmd == "selftest":
         selftest()
     elif x.cmd == "area":
-        rows = area(x.city, x.keyword, x.checkin, x.checkout, x.top, x.pages)
+        rows = area(x.city, x.keyword, x.checkin, x.checkout, x.top, x.pages, max_km=x.km)
         if x.json:
             json.dump(rows, open(x.json, "w", encoding="utf-8"), ensure_ascii=False)
     else:

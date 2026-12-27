@@ -1088,8 +1088,14 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
             time.sleep(0.4)             # check at once, then poll (was: sleep 3 s before every check)
         if ssr is None:
             return [], "Trip.com list page never rendered __NEXT_DATA__ (bot wall or layout change)", url
-        if ssr.get("city") and int(ssr["city"]) != int(cid):
-            return [], f"Trip.com returned city {ssr['city']} for requested {cid} -- refusing to mislabel", url
+        # The first card can be in a neighbouring city (New York city=633 returned a Newark hotel
+        # first), so reject only when none of the returned hotels belongs to the requested city.
+        city_ids = {str(((((h or {}).get("hotelInfo") or {}).get("positionInfo") or {}).get("cityId")))
+                    for h in (ssr.get("h") or [])}
+        city_ids.discard(None)
+        city_ids.discard("None")
+        if city_ids and str(cid) not in city_ids:
+            return [], f"Trip.com returned cities {sorted(city_ids)[:4]} for requested {cid} -- refusing to mislabel", url
         # scroll pages 2-3, then click the real "Show more" for the rest
         pages = 1
         _tcl_n = lambda: json.loads(_ev(cdp, "JSON.stringify((window.__tcl||[]).length)") or "0")

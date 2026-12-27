@@ -650,7 +650,7 @@ def test_nights_when_the_clocks_change():
     y = date.today().year + 1
     sunday = [d for d in (date(y, 3, k) for k in range(1, 15)) if d.weekday() == 6][1]  # US rule: 2nd Sunday
     code = ("import hotel_verify as V, tripcom_value as T\n"
-            "T.resolve_poi = lambda k: ('1', 0.0, 0.0, 'P')\n"
+            "T.resolve_poi = lambda k, city=None: ('1', 0.0, 0.0, 'P')\n"
             "V._tripcom_scrape = lambda *a, **k: (print('NIGHTS', a[7]), ([], None, ''))[1]\n"
             f"T.area('Boston', 'x', '{sunday - timedelta(days=1)}', '{sunday + timedelta(days=2)}', 5, 1)")
     p = subprocess.run([sys.executable, "-B", "-c", code], cwd=HERE, env={**os.environ, "TZ": "EST5EDT"},
@@ -1026,6 +1026,62 @@ def test_adaptive_throttle():
         _common.throttle(0)
     finally:
         _gap[0], _last_hit[0] = old_gap, old_last
+
+
+def test_tripcom_area_global_fallback():
+    """Trip.com's POI filter is China-only; an empty result must fall back to a city search + km filter."""
+    import tripcom_value as T
+    import hotel_verify as HV
+    poi = (38.7105, -9.1421)
+    near = {"name": "Near", "total": 100, "lat": poi[0] + 0.001, "lon": poi[1], "room_type": "private",
+            "url": "https://www.trip.com/hotels/detail/?hotelId=1&x=1", "score": 8.1, "review_count": 50,
+            "room_name": "Private room"}
+    far = {**near, "name": "Far", "total": 50, "lat": poi[0] + 0.06, "url": "https://www.trip.com/hotels/detail/?hotelId=2&x=1"}
+    calls = {"n": 0}
+
+    def scrape(*a, **k):
+        calls["n"] += 1
+        return ([], None, "u") if calls["n"] < 3 else ([near, far], None, "u")
+
+    with patched(T, resolve_poi=lambda k, city=None: ("1", poi[0], poi[1], "Baixa-Chiado")), \
+            patched(HV, _tripcom_scrape=scrape), patched(T, PORT=None):
+        res = T.area_rows("Lisbon", "Baixa-Chiado", IN, OUT, max_pages=1, max_km=2)
+    assert res["fallback"] is True and calls["n"] == 3, (res, calls)
+    assert [r["name"] for r in res["rows"]] == ["Near"] and res["rows"][0]["km"] < 1, res["rows"]
+    assert T.filter_near([near, far], *poi, max_km=2)[0]["name"] == "Near"
+
+
+def test_area_search_combines_sources():
+    """area_search merges source rows, filters by km and keeps per-source failures visible."""
+    import area_search as A
+    old = dict(A._FNS)
+    try:
+        def good(src):
+            def fn(city, keyword, ci, co, poi, **k):
+                return [A._offer(src, f"{src} hotel", 100, 0.4, 8.5, "https://x")], None
+            return fn
+
+        def bad(city, keyword, ci, co, poi, **k):
+            return [], "boom"
+
+        A._FNS.update({"google": good("google"), "wego": good("wego"), "booking": bad})
+        with patched(A, resolve_place=lambda *a, **k: {"name": "Baixa", "lat": 38.71, "lon": -9.14}), \
+                patched(A.HV, _port=lambda p: p or 1234):
+            r = A.search("Lisbon", "Baixa", IN, OUT, near=(38.71, -9.14), sources="google,wego,booking", km=2)
+            assert set(r["sources"]) == {"google", "wego", "booking"}
+            assert r["sources"]["google"]["count"] == 1 and r["sources"]["google"]["rows"][0]["km"] < 1
+            assert r["sources"]["booking"]["ok"] is False and r["sources"]["booking"]["error"] == "boom"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = A._main(["Lisbon", "Baixa", IN, OUT, "--near", "38.71,-9.14", "--sources", "wego", "--json"])
+        d = json.loads(buf.getvalue())
+        assert code == 0 and d["sources"]["wego"]["count"] == 1, d
+    finally:
+        A._FNS.clear()
+        A._FNS.update(old)
+    html = 'x data:[[null,"The Central House Lisbon Baixa",[[38.7130977,-9.136829],["addr"]]'
+    assert A._google_coords_from_html(html, "The Central House Lisbon Baixa") == (38.7130977, -9.136829)
+    assert A._google_coords_from_html("<html></html>", "X") is None
 
 
 def main():

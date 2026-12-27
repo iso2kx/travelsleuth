@@ -3,7 +3,7 @@ name: travelsleuth
 description: "Use when comparing hotels or pricing flights. Live, free, no keys."
 version: 2.1.0
 license: MIT
-compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py and tripcom_value.py; ffmpeg for tripcom_value.py --photos."
+compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py, tripcom_value.py and area_search.py (Booking/Agoda/Trip.com); ffmpeg for tripcom_value.py --photos."
 metadata:
   tags: [hotels, hotel-comparison, photos, flights, booking, agoda, trip-com, wego, trivago, hotelist, google-flights]
 ---
@@ -106,8 +106,9 @@ python3 scripts/hotel_fares.py Lisbon 2027-04-14 2027-04-17 1 8 --merchants   # 
 python3 scripts/hotel_fares.py Lisbon 2027-04-14 2027-04-17 2 8 --verify      # live room check (browser; applies adults)
 # Optional, needs a browser (scripts/browser.py finds or starts one; see README)
 python3 scripts/hotel_verify.py "Lisbon, Portugal" 2027-04-14 2027-04-17 --adults 2 --private --min-score 8   # same hotel, 3 sites
-python3 scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17   # near a metro stop
+python3 scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17   # near a metro stop (works in any country; falls back to city + km)
 python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photos
+python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2   # Booking/Agoda/Google/Wego/Trip.com
 ```
 
 ## Rules for answers

@@ -39,6 +39,7 @@ GROUPS = [
         ("hotel-reviews", "hotel_reviews", "main", "deal-breakers and guest photos"),
         ("hotel-watch", "hotel_watch", "_main", "watch a booked hotel; alert on a drop"),
         ("hotel-fares", "hotel_fares", "main", "Google Hotels estimates"),
+        ("area", "area_search", "_main", "hotels near a place across all hotel sources"),
         ("hotelist", "hotelist", "main", "Hotelist quality shortlist"),
         ("tripcom-value", "tripcom_value", "main", "area search and room inspection on Trip.com"),
     ]),
