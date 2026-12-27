@@ -528,9 +528,29 @@ _FALLBACK_TO_USD = {
 }
 
 
-# fli 0.9.0's Airline enum carries stale or wrong display names for some passenger carriers
-# (LH is "Lufthansa Cargo", AZ is the defunct "Alitalia"). Codes stay as they are; only labels change.
-_AIRLINE_NAME_FIX = {"LH": "Lufthansa", "AZ": "ITA Airways"}
+# fli 0.9.0's Airline enum carries stale or wrong display names for some passenger carriers.
+# Codes stay as they are; only labels change. Source for renames/merges: current airline brands.
+_AIRLINE_NAME_FIX = {
+    "LH": "Lufthansa",              # fli says "Lufthansa Cargo"
+    "AZ": "ITA Airways",            # fli says the defunct "Alitalia"
+    "TP": "TAP Air Portugal",
+    "QH": "Bamboo Airways",         # fli says "Air Bamboo"
+    "JX": "STARLUX Airlines",       # fli says "DAC East Africa"
+    "W4": "Wizz Air Malta",         # fli says the defunct "LC Peru"
+    "W9": "Wizz Air UK",
+    "DK": "Sunclass Airlines",      # fli says "Thomas Cook Airlines"
+    "BY": "TUI Airways",            # fli says "Thomson Airways"
+    "KM": "KM Malta Airlines",      # fli says "Air Malta"
+    "OD": "Batik Air Malaysia",     # fli says "Malindo Airways"
+    "CY": "Cyprus Airways",         # fli says "Charlie Airlines"
+    "FC": "Link Airways",           # fli says "Fly Corporate"
+    "QP": "AirKenya Express",       # fli says "Air Kenya Aviation"
+    "I5": "Air India Express",      # AirAsia India merged into Air India Express
+    "UK": "Air India",              # Vistara merged into Air India
+    "P4": "Air Peace",              # fli says the defunct "Aerolineas Sosa"
+    "US": "American Airlines",      # US Airways merged into American Airlines
+    "MI": "Singapore Airlines",     # SilkAir merged into Singapore Airlines
+}
 
 
 def airline_name(airline):
