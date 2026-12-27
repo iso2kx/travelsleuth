@@ -548,6 +548,9 @@ def _fmt_hotel(h, nights, currency, show_merchants, show_links):
 
 
 def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if len(argv) < 3:
         print(__doc__)
         return 1

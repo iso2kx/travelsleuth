@@ -331,6 +331,9 @@ def wizard():
 
 def _main(argv):
     cmd = argv[0] if argv else "show"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
     if cmd == "init":
         if not interactive():
             print("init needs an interactive terminal. Use: settings.py set <key> <value>"); return 2

@@ -75,7 +75,12 @@ def _main(argv):
         print(f"error: unknown command {cmd!r}. Run with --help for the list.", file=sys.stderr)
         return 2
     mod_name, attr = _BY_NAME[cmd]
-    mod = importlib.import_module(mod_name)
+    try:
+        mod = importlib.import_module(mod_name)
+    except ImportError as e:
+        print(f"error: {cmd} needs a package that is not installed ({e}). "
+              "Run: python3 -m pip install -r requirements.txt", file=sys.stderr)
+        return 2
     return run_cli(getattr(mod, attr), rest)
 
 

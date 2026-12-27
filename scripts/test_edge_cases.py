@@ -719,6 +719,11 @@ def test_unified_cli():
     with contextlib.redirect_stdout(buf):
         code = CLI._main(["cache", "path"])
     assert code == 0 and buf.getvalue().strip() == _common.CACHE_DIR
+    for c in ("hotel-fares", "settings"):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = CLI._main([c, "--help"])
+        assert code == 0 and len(buf.getvalue().strip()) > 50, c
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         code = CLI._main(["nope"])

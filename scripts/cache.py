@@ -74,9 +74,8 @@ def _main(argv):
             print(f"entries:   {len(es)}")
             print(f"size:      {_size(total)}")
             if es:
-                print(f"newest:    {_ago(es[0]['age'])} ago")
-                oldest = min(e["age"] for e in es)
-                print(f"oldest:    {_ago(max(e['age'] for e in es))} ago (most recent {_ago(oldest)} ago)")
+                print(f"newest:    {_ago(min(e['age'] for e in es))} ago")
+                print(f"oldest:    {_ago(max(e['age'] for e in es))} ago")
         return 0
     if a.cmd == "list":
         es = cache_entries()[:max(0, a.limit)]
