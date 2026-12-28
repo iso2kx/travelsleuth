@@ -1406,6 +1406,24 @@ def test_empty_answers_are_not_trusted():
     assert len(got) == 1 and stats["failed"] == 1, (got, stats)
 
 
+def test_only_our_own_browser_is_closed():
+    import browser as B
+    v = {"Browser": "x"}
+    for how, ours in (("started chrome.exe (empty profile, off-screen)", True), ("agent-browser", True),
+                      ("your setting", False), ("browser already on port 9222", False)):
+        later = []
+        with patched(B, find=lambda **k: ("http://127.0.0.1:5", how, v, None), _close_later=later.append):
+            assert B.port(quiet=True) == 5
+        assert later == ([how] if ours else []), (how, later)
+    # another script still has a page open in the same browser: leave it running
+    for pages, want in ((["about:blank"], ["close"]), (["about:blank", "https://www.google.com/travel/flights"], [])):
+        did = []
+        with patched(B, _pages=lambda base: pages, _send_close=lambda base: did.append("close"), _version=lambda *a, **k: None,
+                     time=type("Clock", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 1.0)})):
+            B._close("http://127.0.0.1:5")
+        assert did == want, (pages, did)
+
+
 def test_browser_that_does_not_answer_fails_fast():
     import browser as B
     import gf_browser as GB

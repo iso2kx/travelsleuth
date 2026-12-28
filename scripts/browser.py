@@ -8,8 +8,10 @@ Order (the first that answers wins):
      browser you started yourself, with your own profile and logins: the scripts open, use and close
      their own tabs in it.
   4. An installed Chrome, Chromium or Edge: started with the tool's own profile in an off-screen
-     window (never your everyday profile). The profile is kept between runs, in the temp folder,
-     and the browser stays open for the next run.
+     window (never your everyday profile). The profile is kept between runs, in the temp folder.
+
+A browser from step 2 or 4 is closed when the script ends: an off-screen window still has a taskbar icon.
+It stays open only while another script has a page open in it. A browser from step 1 or 3 is never closed.
 
 Flight searches (gf_browser.py) use step 4 before step 2. In a test on 28 Dec 2026, Google's flight page
 showed fares in 16 of 16 loads in the installed Chrome, and in 5 of 16 loads in agent-browser.
@@ -25,6 +27,7 @@ Set FTP_CDP_URL=off to disable step 3 and 4 (agent-browser or your own address o
     python browser.py            # show which browser would be used, then stop
     python browser.py --selftest # offline checks
 """
+import atexit
 import json
 import os
 import shutil
@@ -224,9 +227,54 @@ def find(launch=True, installed_first=False):
         "The keyless hotel search (best_hotels.py) needs no browser.")
 
 
+def _pages(base):
+    with urllib.request.urlopen(base + "/json", timeout=3) as r:
+        return [t.get("url", "") for t in json.load(r) if t.get("type") == "page"]
+
+
+def _send_close(base):
+    import hotel_verify as hv
+    hv._attach(port_of(base), fresh=True)[2]("Browser.close")
+
+
+def _close(base):
+    """Close the tool's own browser, unless another script has a page open in it."""
+    try:
+        if any(u != "about:blank" for u in _pages(base)):
+            return
+        _send_close(base)
+    except Exception:  # Chrome drops the connection while it closes, or it was closed already
+        pass
+    end = time.time() + 5
+    while _version(base, timeout=1) and time.time() < end:
+        time.sleep(0.2)
+    time.sleep(1)  # let it release the profile: a start in this moment would be handed to the closing browser
+
+
+_closing = set()
+
+
+def _close_later(how):
+    if how in _closing:
+        return
+    _closing.add(how)
+    if how == "agent-browser":
+        exe = shutil.which("agent-browser")
+        atexit.register(lambda: subprocess.run([exe, "--session", AB_SESSION, "close"], capture_output=True, timeout=20))
+    else:
+        atexit.register(lambda: [_close(b) for b in _started])
+
+
+_started = set()  # addresses of the browser that _launch started or found again
+
+
 def port(launch=True, quiet=False, installed_first=False):
     """Port number for scripts that take --port. Prints which browser on stderr unless quiet."""
     base, how, v, note = find(launch=launch, installed_first=installed_first)
+    if how == "agent-browser" or how.startswith("started "):
+        if how != "agent-browser":
+            _started.add(base)
+        _close_later(how)
     if not quiet:
         print(f"browser: {how} ({(v or {}).get('Browser', '?')}) at {base}", file=sys.stderr)
         if note:
