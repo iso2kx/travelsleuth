@@ -26,11 +26,10 @@ Library:
 import json
 import re
 import sys
-import time
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import airports, check_dates, check_party, run_cli  # noqa: E402
+from _common import airports, check_dates, check_party, run_cli, throttle  # noqa: E402
 from _mcp import McpError, parse_rpc  # noqa: E402
 import transport  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
@@ -39,7 +38,6 @@ URL = "https://mcp.skiplagged.com/mcp"
 _PROTO = "2025-03-26"
 _TIMEOUT = 30
 _MIN_GAP = 1.0  # Skiplagged publishes no quota; a burst got HTTP 429 (viajante note)
-_last = [0.0]
 
 HIDDEN_CITY_RULES = (
     "HIDDEN-CITY: carry-on only (checked bags go to the final city); one-way only "
@@ -58,9 +56,8 @@ class SkiplaggedError(ProviderError):
 
 
 def _post(payload):
-    gap = time.time() - _last[0]
-    if gap < _MIN_GAP:
-        time.sleep(_MIN_GAP - gap)
+    # the transport paces this host; the explicit gap keeps Skiplagged's own minimum
+    throttle(min_gap=_MIN_GAP, name="mcp.skiplagged.com")
     try:
         body = transport.request_text(
             URL, method="POST", data=json.dumps(payload).encode(), source="skiplagged",
@@ -77,8 +74,6 @@ def _post(payload):
                 raise SkiplaggedError("Skiplagged HTTP 429 rate limit - wait, don't retry in a loop") from None
             raise SkiplaggedError(f"Skiplagged HTTP {code}") from None
         raise SkiplaggedError(f"Skiplagged unreachable ({e})") from None
-    finally:
-        _last[0] = time.time()
     # Streamable-HTTP answers as SSE ("data: {...}") or as plain JSON.
     try:
         return parse_rpc(body, "Skiplagged")

@@ -9,11 +9,12 @@ import json
 import os
 import sys
 import threading
-import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import throttle  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
 
 PROTO = "2025-03-26"
@@ -50,17 +51,14 @@ def parse_rpc(body, who):
 class McpClient:
     def __init__(self, url, *, min_gap=1.0, timeout=90):
         self.url, self.min_gap, self.timeout = url, min_gap, timeout
-        self.sid, self._last, self._id, self._ready = None, 0.0, 0, False
-        self._lock = threading.Lock()      # pacing (min_gap between requests)
+        self.sid, self._id, self._ready = None, 0, False
+        # Pacing comes from the shared pacer (one bucket per host), not a per-client lock.
+        self._pace = urllib.parse.urlparse(url).netloc.lower() or "default"
         self._id_lock = threading.Lock()   # request ids are unique even with parallel callers
         self._init_lock = threading.Lock() # initialize once, not once per thread
 
     def _post(self, payload, timeout=None):
-        with self._lock:  # threads that share a client still keep min_gap between calls
-            wait = min(self.min_gap, self.min_gap - (time.time() - self._last))
-            if wait > 0:
-                time.sleep(wait)
-            self._last = time.time()
+        throttle(min_gap=self.min_gap, name=self._pace)
         h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
              "MCP-Protocol-Version": PROTO, "User-Agent": UA}
         if self.sid:
@@ -76,8 +74,6 @@ class McpClient:
             raise McpError(f"{self.url} HTTP {e.code}")
         except (OSError, http.client.HTTPException) as e:  # offline, DNS, timeout, connection reset
             raise McpError(f"{self.url} unreachable ({getattr(e, 'reason', None) or e or type(e).__name__})") from None
-        finally:
-            self._last = time.time()
         return parse_rpc(body, self.url)
 
     def _init(self):

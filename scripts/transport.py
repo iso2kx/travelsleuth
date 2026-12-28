@@ -17,10 +17,19 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from _common import backoff, cache_get, cache_set, throttle
+from _common import backoff, cache_get, cache_set, pace_fault, pace_ok, throttle
 from provider_api import ProviderError
 
 UA = "travelsleuth/2.1 (https://github.com/iso2kx/travelsleuth)"
+
+
+def pace_key(url: str) -> str:
+    """Pacing bucket for a URL: Google shares the default bucket (so the fli loop and the
+    page/hotels fetchers slow down together), every other host gets its own."""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if not host or "google." in host:
+        return "default"
+    return host
 
 _PRIMP_LOCAL = threading.local()
 
@@ -81,12 +90,16 @@ def request_bytes(url: str, *, policy: HttpPolicy | None = None, method: str = "
         # The impersonating backends carry Chrome's own headers; our UA would undo that.
         h = {"User-Agent": UA, **h}
     last = None
+    key = pace_key(url)
     for i in range(max(1, p.retries + 1)):
-        throttle()
+        throttle(name=key)
         try:
-            return _fetch_once(url, p, method, data, h)
+            body = _fetch_once(url, p, method, data, h)
+            pace_ok(key)
+            return body
         except Exception as e:  # caller gets the last fault; no fake empty answer
             last = e
+            pace_fault(key)
             if i < p.retries:
                 backoff(i)
     raise ProviderError(source, f"request failed after {p.retries + 1} attempts: "

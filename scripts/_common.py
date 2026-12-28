@@ -187,44 +187,79 @@ def parse_amount(s, currency=None):
 #   2. backoff()   — jittered exponential sleep for the retry loop, so N parallel
 #      workers don't retry in lockstep (thundering herd) and re-trip the limiter.
 
-# Adaptive pacing: start at a modest gap and widen it when Google answers empty/faulted,
+# Adaptive pacing: start at a modest gap and widen it when the source answers empty/faulted,
 # relax it back towards the base once requests succeed again. FTP_MIN_GAP_S sets the base
 # (and can be used to restore the old fixed 3.5 s behaviour when needed).
+#
+# Pacing is per bucket (`name`): the default bucket is the Google-facing gap (fli + the
+# Google page/hotels fetchers), and every other host gets its own bucket keyed by hostname
+# from transport.pace_key(url). One mechanism, one place to change a rate policy.
 try:
     _BASE_GAP_S = max(0.0, float(os.environ.get("FTP_MIN_GAP_S") or 1.2))
 except ValueError:
     _BASE_GAP_S = 1.2
 _MAX_GAP_S = 8.0
 _MIN_GAP_S = _BASE_GAP_S  # kept for callers that read the old constant
-_gap = [_BASE_GAP_S]      # current adaptive gap (seconds)
-_last_hit = [float("-inf")]  # mutable cell: monotonic timestamp of the last live API call
-_throttle_lock = threading.Lock()
 
 
-def throttle(min_gap=None):
-    """Block until at least `min_gap` (else the current adaptive gap) seconds have passed since
-    the last live API hit (process-wide). Call immediately BEFORE a live fetch, not on cache hits.
-    Override the starting gap globally via the FTP_MIN_GAP_S env var."""
-    gap = _gap[0] if min_gap is None else float(min_gap)
-    with _throttle_lock:  # parallel callers queue up instead of firing together
-        wait = gap - (time.monotonic() - _last_hit[0])
-        if wait > 0:
-            time.sleep(wait)
-        _last_hit[0] = time.monotonic()
+class Pacer:
+    """One pacing bucket: a minimum gap between live hits, widened on faults."""
+
+    def __init__(self, base):
+        self.base = base
+        self.gap = base
+        self.last = float("-inf")   # monotonic timestamp of the last live hit
+        self.lock = threading.Lock()
+
+    def wait(self, min_gap=None):
+        gap = self.gap if min_gap is None else float(min_gap)
+        with self.lock:  # parallel callers queue up instead of firing together
+            wait = gap - (time.monotonic() - self.last)
+            if wait > 0:
+                time.sleep(wait)
+            self.last = time.monotonic()
+
+    def fault(self):
+        """The source answered empty/faulted: widen the gap so the next calls slow down."""
+        with self.lock:
+            self.gap = min(_MAX_GAP_S, max(self.gap * 1.5, _BASE_GAP_S) + 0.5)
+
+    def ok(self):
+        """The source answered with data: relax the gap back towards the base."""
+        with self.lock:
+            g = self.gap * 0.95
+            self.gap = _BASE_GAP_S if g <= _BASE_GAP_S + 0.05 else g
 
 
-def pace_fault():
-    """A live request came back empty or faulted: widen the gap (cap _MAX_GAP_S) so the next
-    requests slow down instead of tripping the limiter harder."""
-    with _throttle_lock:
-        _gap[0] = min(_MAX_GAP_S, max(_gap[0] * 1.5, _BASE_GAP_S) + 0.5)
+_PACERS = {}
+_PACERS_LOCK = threading.Lock()
 
 
-def pace_ok():
-    """A live request answered with data: relax the gap slowly back towards the base."""
-    with _throttle_lock:
-        g = _gap[0] * 0.95
-        _gap[0] = _BASE_GAP_S if g <= _BASE_GAP_S + 0.05 else g
+def pacer(name=None):
+    """The pacing bucket for `name` (None -> the default, Google-facing bucket)."""
+    key = name or "default"
+    with _PACERS_LOCK:
+        p = _PACERS.get(key)
+        if p is None:
+            p = _PACERS[key] = Pacer(_BASE_GAP_S)
+        return p
+
+
+def throttle(min_gap=None, name=None):
+    """Block until at least `min_gap` (else this bucket's adaptive gap) seconds have passed since
+    the last live hit. Call immediately BEFORE a live fetch, not on cache hits. Override the
+    starting gap globally via the FTP_MIN_GAP_S env var."""
+    pacer(name).wait(min_gap)
+
+
+def pace_fault(name=None):
+    """A live request came back empty or faulted: widen that bucket's gap (cap _MAX_GAP_S)."""
+    pacer(name).fault()
+
+
+def pace_ok(name=None):
+    """A live request answered with data: relax that bucket's gap towards the base."""
+    pacer(name).ok()
 
 
 def backoff(attempt, *, base=4.0, cap=30.0, jitter=0.4):

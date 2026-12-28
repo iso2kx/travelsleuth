@@ -271,6 +271,19 @@ def test_transport_cache_and_error_taxonomy():
         assert exc.source and isinstance(exc.retryable, bool)
 
 
+def test_pacing_is_one_shared_pacer_per_host():
+    import _common
+    import transport
+    from _mcp import McpClient
+    assert transport.pace_key("https://www.google.com/travel/flights") == "default"
+    assert transport.pace_key("https://mcp.skiplagged.com/mcp") == "mcp.skiplagged.com"
+    c = McpClient("https://mcp.trivago.com/mcp", min_gap=0.5)
+    assert c._pace == "mcp.trivago.com"
+    # the MCP client and the transport share one bucket per host
+    assert _common.pacer(c._pace) is _common.pacer("mcp.trivago.com")
+    assert _common.pacer("mcp.trivago.com") is not _common.pacer("default")
+
+
 def test_best_fares_dispatches_through_the_registry():
     import best_fares as BF
     assert BF.PROVIDERS is FP.REGISTRY
