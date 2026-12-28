@@ -3,7 +3,7 @@ name: travelsleuth
 description: "Use when comparing hotels or pricing flights. Live, free, no keys."
 version: 2.1.0
 license: MIT
-compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py, tripcom_value.py and area_search.py (Booking/Agoda/Trip.com), and for some flight searches; ffmpeg for tripcom_value.py --photos."
+compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py, tripcom_value.py and area_search.py (Booking/Agoda/Trip.com), and for flight searches (they also work without one); ffmpeg for tripcom_value.py --photos."
 metadata:
   tags: [hotels, hotel-comparison, photos, flights, booking, agoda, trip-com, wego, trivago, hotelist, google-flights]
 ---
@@ -13,7 +13,7 @@ metadata:
 Compare the same hotel across Booking.com, Agoda and Trip.com (live, needs a browser), and judge
 hotels from one image of their photos, prices and review ratings (Trivago and Hotelist, no browser).
 Hotels without a browser merge Wego, Skiplagged and Trivago.
-Flights merge Google Flights (public results page first; see rule 11) and Wego, airline-sold fares only by default;
+Flights merge Google Flights (browser or plain results page; see rule 11) and Wego, airline-sold fares only by default;
 `--agencies` adds Kiwi.com, Skiplagged and agencies on Wego. No API key or account.
 Read `README.md` for setup and known limits.
 
@@ -70,7 +70,7 @@ Every command below can also be run as `python3 scripts/travelsleuth.py <name> .
 
 ## Commands (run from the skill directory)
 ```bash
-# Flights, airline-sold fares from Google + Wego, merged by flight number (~40 s; --no-wego faster)
+# Flights, airline-sold fares from Google + Wego, merged by flight number (35 to 59 s with Wego; --no-wego faster)
 python3 scripts/best_fares.py JFK LHR 2027-03-10
 python3 scripts/best_fares.py JFK LHR 2027-03-10 --wego-budget 20   # quick: Wego rows marked 'wego partial'; may miss cheaper fares
 python3 scripts/best_fares.py JFK LHR 2027-03-10 2027-03-17 --adults 2 --children 1
@@ -88,10 +88,10 @@ python3 scripts/wego.py JFK LHR 2027-03-10 --sellers               # who sells e
 python3 scripts/skiplagged.py flights JFK ORD 2027-03-10           # incl. hidden-city fares
 # Other tools
 python3 scripts/split_tickets.py JFK BKK 2027-03-10                # self-transfer via hubs vs one ticket
-python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20   # browser first; follows the 5 cheapest choices after each leg
+python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20   # one ticket, else separate tickets with a warning; --mode one-ticket|separate
 python3 scripts/explore.py JFK 2027-03-10 --region europe --max-price 500   # needs a fli 0.11 venv (README)
 python3 scripts/discover.py JFK 2027-03-10 --dests LHR,CDG,LIS     # slower, no extra venv
-python3 scripts/fare_watch.py JFK LHR 2027-03-10 --below 400       # cron-safe; exit 3 = alert; without a desktop, set FTP_FLIGHT_BROWSER=off
+python3 scripts/fare_watch.py JFK LHR 2027-03-10 --below 400       # cron-safe; exit 3 = alert; can open a browser (rule 11)
 python3 scripts/scan_legs.py "[('JFK','LHR','2027-03-10')]"        # empty route vs Google fault
 python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10      # checked-bag allowance per fare
 python3 scripts/cache.py stats                                      # inspect the cache; `cache.py clear` removes entries
@@ -138,6 +138,7 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
    them. When `hotel_verify.py` shows `↳` lines, give the user each site's price for that hotel,
    and say if the line is marked `room may differ` or `room not named`.
 8. **Prices change.** Re-check before booking, and give the printed booking link, not a site name.
+   Google's list can change from one load to the next, so one search does not prove the lowest fare.
 9. **Do not upgrade `fli`** past 0.9.0 (`pip install flights==0.9.0`). Version 0.11 reads the results page only
    and refuses multi-city searches. `explore.py` alone uses 0.11, from its own environment.
 10. **Look at the photo grid before you recommend a hotel.** `hotel_compare.py` prints the path of
@@ -147,11 +148,15 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
     access, and Trip.com's `robots.txt` blocks the pages that `tripcom_value.py` and
     `tripcom_flights.py` read. Tell the user this, and run `hotel_verify.py`, `tripcom_value.py`
     or `tripcom_flights.py` only when the user agrees. Never run them from a scheduled job.
-    Flight searches can open an off-screen browser by themselves. `multicity_prices.py` uses it first.
-    These scripts open it when Google's plain page lists fewer than 5 flights: `best_fares.py`,
-    `flight_prices.py`, `fare_watch.py`, `discover.py`, `split_tickets.py`, `trip_planner.py` and
-    `scan_legs.py`. Tell the user this. If the user does not want it, set `FTP_FLIGHT_BROWSER=off`.
-    Then `multicity_prices.py` can use only Google's old endpoint, which often fails.
+    Flight searches can open an off-screen browser by themselves. Tell the user this.
+    These use the browser first: `best_fares.py`, `flight_prices.py`, `fare_watch.py`,
+    `trip_planner.py`, `multicity_prices.py` and the whole-trip search of `split_tickets.py`.
+    Scans read the plain page first: `discover.py`, `scan_legs.py`, `flight_prices.py --flex` and the hub
+    legs of `split_tickets.py`. They open the browser only when that page lists fewer than 5 flights.
+    Scans can miss a cheaper fare, so run a single search on the best result.
+    If the output says that the browser check failed, tell the user that a cheaper fare may be missing.
+    If the user does not want a browser, or a scheduled job has no desktop, set `FTP_FLIGHT_BROWSER=off`.
+    Searches are then faster and can miss cheaper fares.
     Give the Google booking link to the user, and do not open it with an automated browser.
 12. **Google Hotels prices (`hotel_fares.py`, `trip_planner.py`) encode adults and children's ages**
     (`--children=N --ages=5,9`), but not rooms. Confirm room details and fees with `--verify`

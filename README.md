@@ -34,7 +34,7 @@ pip install -r requirements.txt
 python3 scripts/doctor.py          # checks Python, packages, browser, ffmpeg, settings
 ```
 
-Run one hotel search and one flight search. The hotel search needs no browser. The flight search opens one only if Google's plain page lists fewer than 5 flights:
+Run one hotel search and one flight search. The hotel search needs no browser. The flight search uses a browser if it finds one:
 
 ```bash
 # Six Lisbon hotels in one image, with prices, scores and Hotelist ratings
@@ -185,8 +185,8 @@ If the only match has extra words in the name, the watch stops and asks for the 
 
 `best_fares.py` searches Google Flights and Wego together and merges results by flight number. By
 default it shows only fares sold by the airline itself. Source adapters live in
-`scripts/flight_providers.py`. For Google Flights, the tool reads the public results page first. Some
-searches also open a browser (see [Browser tools and terms](#browser-tools-and-terms)).
+`scripts/flight_providers.py`. Flight searches can open a browser by
+themselves (see [Browser tools and terms](#browser-tools-and-terms)).
 
 ```bash
 python3 scripts/best_fares.py JFK LHR 2027-03-10
@@ -415,10 +415,20 @@ hotels and no error; the tool prints a warning when the browser is headless. `tr
 --photos` also needs [ffmpeg](https://ffmpeg.org/) on `PATH` or in `FFMPEG`.
 
 **Flights.** Some flight searches open a browser by themselves. `multicity_prices.py` uses the browser
-first, because the plain page has no multi-city rows. These scripts open it when the plain page lists
-fewer than 5 flights: `best_fares.py`, `flight_prices.py`, `fare_watch.py`, `discover.py`,
-`split_tickets.py`, `trip_planner.py` and `scan_legs.py`. `explore.py` and `tripcom_flights.py` do not
-use this search.
+first, because the plain page has no multi-city rows. `explore.py` and `tripcom_flights.py` do not use
+these Google searches.
+
+Single searches also open Google's results page in the browser first: `best_fares.py`,
+`flight_prices.py`, `fare_watch.py`, `trip_planner.py` and the whole-trip search of `split_tickets.py`.
+In a test of 18 searches, the plain page missed the cheapest fare that the browser found in 7. For one
+Singapore to Paris return, the plain page showed USD 668 and the browser showed USD 619. If the browser
+does not work, these searches read the plain page. The output then says that the browser check failed
+and that a cheaper fare may be missing.
+
+Scans make many searches, so they read the plain page first: `discover.py`, `scan_legs.py`,
+`flight_prices.py --flex` and the hub legs of `split_tickets.py`. They open the browser only when the
+plain page lists fewer than 5 flights. They can miss a cheaper fare. To check the best result, run a
+single search on it.
 
 The browser opens in an off-screen window, with the tool's own empty profile. It does not log in.
 Google's own page makes the search request. The tool only reads the answer.
@@ -428,8 +438,8 @@ Edge → agent-browser → a browser on port 9222/9223/9229. In a test, Google's
 in 16 of 16 loads in installed Chrome and 5 of 16 loads in agent-browser.
 
 To stop the tool from opening a browser for flights, set `FTP_FLIGHT_BROWSER=off`. Do this for a
-scheduled job on a computer without a desktop. With this setting, `multicity_prices.py` can use only
-Google's old internal endpoint, which often fails.
+scheduled job on a computer without a desktop. The tool then reads the plain page only, then Google's
+old internal endpoint. This is faster, and it can miss cheaper fares.
 
 Google's terms do not allow automated access that goes against its `robots.txt`. On 28 Dec 2026,
 `robots.txt` did not disallow the results page that the tool reads (`/travel/flights?...`). It did
@@ -479,19 +489,25 @@ It does not open them.
   times, which is slower.
 - **Some Google searches check only the 5 cheapest choices.** For a return trip, the tool reads return
   flights for the 5 cheapest outbound flights on the page. The output says how many it checked. The
-  price is the total for that exact pair of flights. For a multi-city trip, the tool follows only the 5
-  cheapest choices after each leg, and the output says so.
+  price is the total for that exact pair of flights. For a multi-city trip on one ticket, the tool
+  follows only the 5 cheapest choices after each leg, and the output says so.
+- **`multicity_prices.py` can return separate tickets.** The default mode (`auto`) looks for one ticket
+  in the browser, then asks the old endpoint. Then it adds up separate tickets and prints a warning.
+  `--mode one-ticket` accepts only one ticket. `--mode separate` skips the one-ticket search. With
+  `FTP_FLIGHT_BROWSER=off`, the tool can still give separate-ticket prices.
 - **Google can refuse a request.** That run then does not ask the page again for 10 minutes.
-- **`fare_watch.py` compares a price only with earlier prices from the same Google list.** It records
-  prices from the results page. `partial` means that the tool could not read some flights. It does not
-  record those checks.
+- **Chrome can fail to start correctly.** That run then does not try the browser again for 10 minutes.
+- **Google's list can change from one load to the next.** In a test, 1 of 6 loads of the same Singapore
+  to Seoul search did not list the cheapest fare (USD 325) and showed USD 358. One search does not prove
+  the lowest fare. A `fare_watch.py` price can go up and down for this reason.
+- **`fare_watch.py` compares a price only with earlier prices from the same source.** The three sources
+  are the browser, the plain page and the old endpoint. `partial` means that the tool could not read
+  some flights. It does not record those checks.
 - **Wego totals with children are estimates;** Google prices children exactly.
-- **A full flight search takes about 40 seconds** because Wego collects prices from many sellers.
+- **A `best_fares.py` search with Wego took 35 to 59 s** because Wego collects prices from many sellers.
   `--wego-budget 20` uses prices within 20 seconds (in a test it missed fares up to 11 cheaper).
-- **Google search times differ.** These times are for one search from one computer, with
-  `flight_prices.py` or `multicity_prices.py`. A normal one-way search took about 7 s. A normal return
-  search took 12 to 25 s. Singapore to Split, with few flights on the plain page, took 29 to 46 s.
-  Multi-city searches took 19 to 43 s.
+- **Search times differ.** On one computer, a one-way search took 10 to 16 s and a return search took
+  11 to 54 s. A multi-city search on one ticket took 24 to 47 s.
 - **Wego allows about 10 new searches per minute and 500 per day.** Complete searches are cached for
   1 h (`wego.py --no-cache` bypasses this). The airline list has about 95 sites; an airline it misses
   is hidden as an agency — add its domain or set `FTP_AIRLINE_DIRECT` for one run.

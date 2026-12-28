@@ -5,7 +5,8 @@ A second, independent transport next to fli's GetShoppingResults RPC:
   * price_insight(): Google's "Prices are currently low/typical/high" verdict,
     typical range, lowest price and ~60-day price history (data[5] of ds:1).
   * search_page(): one-way and return itineraries parsed with fli's own row parser -
-    the FIRST source of flight_prices.fares() since 28 Dec 2026, because the RPC now
+    read by flight_prices.fares() before the RPC (scans: first; single searches: after
+    the browser, gf_browser.py) since 28 Dec 2026, because the RPC now
     fails most requests that do not carry the signature of Google's own page.
   * search_multi(): multi-city trips, in a real browser (gf_browser.py).
 

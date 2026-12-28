@@ -9,7 +9,7 @@ github.com/mtnrabi/travel-agent-skills, by FlightPowers):
      not be read) and "empty" (no rows, not verified) are reported, not saved.
   3. Alert on the recorded history only, so one bad check cannot fake a drop. A "new low" compares
      only checks in the same currency, for the same party, with the same filters and from the same
-     Google list ("source": the results page, or the old endpoint "rpc"), because their prices can differ.
+     Google list ("source": "browser", the plain "page", or the old endpoint "rpc"), because their prices can differ.
 
 History: one JSON line per ok check in
   ~/.local/share/travelsleuth/fare_watch/<DEP>-<ARR>-<DATE>[-<RET>].jsonl  (or --file)

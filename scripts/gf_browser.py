@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""Google Flights in a REAL browser: for searches that the plain results page does not answer.
+"""Google Flights in a REAL browser: the fuller list, and the first source for single searches.
 
 Google's page sends its own search request from the browser, and this module reads the answer that
 the page receives. It does not build or copy Google's request signature: the page does its own work.
-Needed for multi-city trips (the plain page lists no rows) and for thin routes (the plain page is
-often sent before Google has found any flight). It is slower: about 5-10 s for each page.
+Needed for multi-city trips (the plain page lists no rows), and better for the rest: the plain page is
+often sent before Google has found every flight. It is slower: about 3-20 s for each page.
 
 The browser comes from browser.py (off-screen window, the tool's own profile or your own setting).
 
