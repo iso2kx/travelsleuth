@@ -45,7 +45,14 @@ from sellers import badge, first_party, legend  # noqa: E402
 
 SELF_TRANSFER_WARNING = ("SELF-TRANSFER = separate tickets: a missed connection is NOT protected, and the "
                          "traveller re-checks bags and may pass immigration at the hub.")
-from flight_providers import SEP, google as _google, kiwi as _kiwi, skiplagged as _skiplagged, wego as _wego  # noqa: E402
+from flight_providers import SEP, REGISTRY as PROVIDERS  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
+
+# Bound once from the provider registry; tests replace these names directly.
+_google = PROVIDERS["google"].search
+_kiwi = PROVIDERS["kiwi"].search
+_skiplagged = PROVIDERS["skiplagged"].search
+_wego = PROVIDERS["wego"].search
 
 
 def norm_key(key):
@@ -150,6 +157,9 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                     note = "wego partial: stopped before Wego finished (budget or results stable), cheaper sellers may be missing"
                 status[name] = {"ok": True, "rows": len(results[name]), "note": note,
                                 "secs": secs}
+            except ProviderError as e:
+                # typed provider fault: never mistaken for a route with no flights
+                status[name] = {"ok": False, "fault": bool(e.retryable), "error": str(e)[:200]}
             except SearchBackendError as e:
                 status[name] = {"ok": False, "fault": True, "error": str(e)[:200]}
             except ModuleNotFoundError as e:

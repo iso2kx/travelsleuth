@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from _common import backoff, cache_get, cache_set, throttle
+from provider_api import ProviderError
 
 UA = "travelsleuth/2.1 (https://github.com/iso2kx/travelsleuth)"
 
@@ -21,7 +22,7 @@ class HttpPolicy:
 
 def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "GET",
                  data: bytes | None = None, cache_key: tuple | None = None,
-                 headers: dict[str, str] | None = None) -> str:
+                 headers: dict[str, str] | None = None, source: str = "http") -> str:
     p = policy or HttpPolicy()
     if cache_key and p.cache_ttl:
         hit = cache_get(cache_key, ttl=p.cache_ttl)
@@ -42,7 +43,8 @@ def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "G
             last = e
             if i < p.retries:
                 backoff(i)
-    raise RuntimeError(f"request failed after {p.retries + 1} attempts: {type(last).__name__}: {last}") from last
+    raise ProviderError(source, f"request failed after {p.retries + 1} attempts: "
+                        f"{type(last).__name__}: {last}", retryable=True) from last
 
 
 def request_json(url: str, *, policy: HttpPolicy | None = None, **kw) -> Any:

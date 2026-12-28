@@ -5,7 +5,6 @@ Nominatim/OSM is the canonical geocoder (cached, rate-limited). Trip.com's own P
 service is used only as a fallback; its returned POI id is useful as a server-side filter when
 available, but a coordinate-only result is enough for a km-radius search.
 """
-import json
 import os
 import sys
 import time
@@ -15,6 +14,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _common import cache_get, cache_set  # noqa: E402
+import transport  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 TTL = 30 * 24 * 3600
 UA = "travelsleuth/2.1 (https://github.com/iso2kx/travelsleuth)"
@@ -38,11 +39,11 @@ def nominatim(query, *, limit=5):
     url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
         {"q": query, "format": "json", "limit": limit, "addressdetails": 1,
          "accept-language": "en"})
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            raw = json.loads(r.read().decode("utf-8", "replace"))
-    except Exception:
+        raw = transport.request_json(
+            url, source="nominatim",
+            policy=transport.HttpPolicy(retries=1, timeout=20, headers={"User-Agent": UA}))
+    except ProviderError:
         return []
     out = []
     for item in raw or []:
