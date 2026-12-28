@@ -3,7 +3,7 @@ name: travelsleuth
 description: "Use when comparing hotels or pricing flights. Live, free, no keys."
 version: 2.1.0
 license: MIT
-compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py, tripcom_value.py and area_search.py (Booking/Agoda/Trip.com); ffmpeg for tripcom_value.py --photos."
+compatibility: "Python 3.10+ and network access. Optional: a Chromium browser (agent-browser, Chrome or Edge) for hotel_verify.py, tripcom_value.py and area_search.py (Booking/Agoda/Trip.com), and for some flight searches; ffmpeg for tripcom_value.py --photos."
 metadata:
   tags: [hotels, hotel-comparison, photos, flights, booking, agoda, trip-com, wego, trivago, hotelist, google-flights]
 ---
@@ -13,7 +13,7 @@ metadata:
 Compare the same hotel across Booking.com, Agoda and Trip.com (live, needs a browser), and judge
 hotels from one image of their photos, prices and review ratings (Trivago and Hotelist, no browser).
 Hotels without a browser merge Wego, Skiplagged and Trivago.
-Flights merge Google Flights (via the `fli` library) and Wego, airline-sold fares only by default;
+Flights merge Google Flights (public results page first; see rule 11) and Wego, airline-sold fares only by default;
 `--agencies` adds Kiwi.com, Skiplagged and agencies on Wego. No API key or account.
 Read `README.md` for setup and known limits.
 
@@ -30,8 +30,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt      # Windows: .venv\Scripts\python
 ```
 Then use that Python in place of `python3` in every command below. Do this once.
-Run `python3 scripts/doctor.py
-python3 scripts/cache.py stats   # inspect cache; cache.py clear removes entries` to check Python, packages, the fli pin, optional ffmpeg, a
+Run `python3 scripts/doctor.py` to check Python, packages, the fli pin, optional ffmpeg, a
 browser and settings in one step (`--json` for machine-readable, `--online` to test HTTPS).
 
 ## First step: settings
@@ -83,18 +82,19 @@ python3 scripts/best_fares.py JFK LHR 2027-03-10 --bags 1          # adds the ch
 python3 scripts/best_hotels.py Paris 2027-05-01 2027-05-04 --adults 2 --confirm 3
 #   filters: --private --min-review --min-stars --max-night --type --near lat,lon --sort value|score|distance
 # Single sources
-python3 scripts/flight_prices.py JFK LHR 2027-03-10 --top 8        # Google only; --insight = price level
+python3 scripts/flight_prices.py JFK LHR 2027-03-10 --top 8        # Google only; --insight = price level; --rpc asks the old endpoint up to 4 times (slower)
 python3 scripts/kiwi.py JFK LHR 2027-03-10 --bags 1                # bag fee per flight
 python3 scripts/wego.py JFK LHR 2027-03-10 --sellers               # who sells each fare
 python3 scripts/skiplagged.py flights JFK ORD 2027-03-10           # incl. hidden-city fares
 # Other tools
 python3 scripts/split_tickets.py JFK BKK 2027-03-10                # self-transfer via hubs vs one ticket
-python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
+python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20   # browser first; follows the 5 cheapest choices after each leg
 python3 scripts/explore.py JFK 2027-03-10 --region europe --max-price 500   # needs a fli 0.11 venv (README)
 python3 scripts/discover.py JFK 2027-03-10 --dests LHR,CDG,LIS     # slower, no extra venv
-python3 scripts/fare_watch.py JFK LHR 2027-03-10 --below 400       # cron-safe; exit 3 = alert
+python3 scripts/fare_watch.py JFK LHR 2027-03-10 --below 400       # cron-safe; exit 3 = alert; without a desktop, set FTP_FLIGHT_BROWSER=off
 python3 scripts/scan_legs.py "[('JFK','LHR','2027-03-10')]"        # empty route vs Google fault
 python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10      # checked-bag allowance per fare
+python3 scripts/cache.py stats                                      # inspect the cache; `cache.py clear` removes entries
 python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17   # flights + hotels total (--verify-hotels = live room check; browser)
 # Hotel photos and review ratings (no browser)
 python3 scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --hotelist   # numbered photo grid
@@ -126,6 +126,9 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
    `scan_legs.py` tells a real empty route from a fault. Exit code 2 means wrong input or a search that
    did not complete, not "nothing found" (the two watch scripts also use it when they find no price).
    Exit code 1 means that the search completed and found nothing.
+   If Google refuses a request, that run does not ask the page again for 10 minutes.
+   For return trips, the tool reads return flights for the 5 cheapest outbound flights on the page.
+   The output says how many it checked. The price is the total for that exact pair of flights.
    If `trip_planner.py` prints `TOTAL INCOMPLETE`, name the missing parts and do not quote the figure as
    the trip price.
 6. **Prices are totals for the whole party** in the configured currency. Rows marked
@@ -135,15 +138,21 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
    them. When `hotel_verify.py` shows `↳` lines, give the user each site's price for that hotel,
    and say if the line is marked `room may differ` or `room not named`.
 8. **Prices change.** Re-check before booking, and give the printed booking link, not a site name.
-9. **Do not upgrade `fli`** past 0.9.0 (`pip install flights==0.9.0`). Version 0.11 reads fewer results
+9. **Do not upgrade `fli`** past 0.9.0 (`pip install flights==0.9.0`). Version 0.11 reads the results page only
    and refuses multi-city searches. `explore.py` alone uses 0.11, from its own environment.
 10. **Look at the photo grid before you recommend a hotel.** `hotel_compare.py` prints the path of
     one image with a numbered photo of each hotel. Open it and use the photos to reject hotels that
     look dated, dark or run-down. Say that each hotel has one photo, usually of its best room.
-11. **Ask before you use a browser tool.** The terms of Booking.com and Agoda do not allow automated
+11. **Ask before you use a hotel browser tool.** The terms of Booking.com and Agoda do not allow automated
     access, and Trip.com's `robots.txt` blocks the pages that `tripcom_value.py` and
     `tripcom_flights.py` read. Tell the user this, and run `hotel_verify.py`, `tripcom_value.py`
     or `tripcom_flights.py` only when the user agrees. Never run them from a scheduled job.
+    Flight searches can open an off-screen browser by themselves. `multicity_prices.py` uses it first.
+    These scripts open it when Google's plain page lists fewer than 5 flights: `best_fares.py`,
+    `flight_prices.py`, `fare_watch.py`, `discover.py`, `split_tickets.py`, `trip_planner.py` and
+    `scan_legs.py`. Tell the user this. If the user does not want it, set `FTP_FLIGHT_BROWSER=off`.
+    Then `multicity_prices.py` can use only Google's old endpoint, which often fails.
+    Give the Google booking link to the user, and do not open it with an automated browser.
 12. **Google Hotels prices (`hotel_fares.py`, `trip_planner.py`) encode adults and children's ages**
     (`--children=N --ages=5,9`), but not rooms. Confirm room details and fees with `--verify`
     (or `hotel_verify.py`) before the user books.
@@ -162,6 +171,7 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
 16. **Prefer `--json` when you will filter or calculate.** Keep the exit code and the `sources` /
     `merchant_errors` fields in view. A `partial` source, a `fault` source or an `incomplete`
     message means the answer is not complete; say so instead of treating missing rows as zero.
+    In `fare_watch.py`, `partial` means that some flights could not be read. It does not record that check.
     `hotel_fares.py`/`trip_planner.py` exit 2 when Google only returns empty/blocked pages — that
     is UNKNOWN, not "no hotels".
 
@@ -170,5 +180,5 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
 cd scripts && python3 test_edge_cases.py && python3 test_best_fares.py && python3 test_settings_hotels.py && python3 test_gflink.py && python3 test_error_envelope.py
 python3 test_hotel_fees.py && python3 test_parser_fixtures.py && python3 test_fuzz_parsers.py && python3 hotel_reviews.py --selftest && python3 hotel_watch.py --selftest
 python3 browser.py --selftest && python3 hotel_compare.py --selftest && python3 tripcom_value.py selftest && python3 tripcom_flights.py selftest
-python3 doctor.py --selftest
+python3 doctor.py --selftest && python3 gf_browser.py --selftest
 ```

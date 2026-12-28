@@ -94,8 +94,8 @@ def check_browser():
     if shutil.which("agent-browser"):
         return {"name": "browser", "status": "ok", "detail": "agent-browser installed", "fix": None}
     return {"name": "browser", "status": "warn",
-            "detail": "no browser found (only the browser tools need one)",
-            "fix": "install Chrome/Chromium/Edge or agent-browser; best_hotels/best_fares need no browser"}
+            "detail": "no browser found (the browser tools and some flight searches need one)",
+            "fix": "install Chrome/Chromium/Edge or agent-browser; best_hotels needs no browser; best_fares needs one only for some searches"}
 
 
 def check_settings():

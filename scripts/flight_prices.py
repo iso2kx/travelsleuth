@@ -232,7 +232,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     comma-separated for multi-airport. Results cached on disk for cache_ttl s.
 
     Order (since 28 Dec 2026): Google's results page (gf_page.py), then the same page in a real browser
-    when the plain page lists nothing (gf_browser.py), then the old internal endpoint through fli. When the
+    when the plain page lists fewer than 5 (gf_browser.py), then the old internal endpoint through fli. When the
     page has answered, the old endpoint is asked once, for extra flights. use_page=False: old endpoint only.
     Rows carry source='page' (the shorter list) or 'rpc' (the old endpoint answered too), 'page_note', and
     'incomplete' when some outbound flights could not be read.
