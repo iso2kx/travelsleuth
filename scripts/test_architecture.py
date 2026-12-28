@@ -147,6 +147,39 @@ def test_hotel_sources_use_the_provider_contract():
     assert HP.GoogleHotels().capabilities >= {"hotels", "dated_prices"}
 
 
+def test_browser_session_owns_the_tab_and_socket():
+    import browser_session as BS
+    import hotel_verify as HV
+    sent, closed = [], []
+
+    class Sock:
+        def close(self):
+            closed.append("sock")
+
+    def fake_attach(port, fresh=False):
+        return ({"id": "T"}, Sock(),
+                lambda m, p=None: sent.append((m, p or {})) or {"result": {}})
+
+    old = (HV._attach, HV._close_tab, HV._ev)
+    HV._attach = fake_attach
+    HV._close_tab = lambda tab_id, port: closed.append(("tab", tab_id))
+    HV._ev = lambda cdp, expr, aw=False: "value"
+    try:
+        with BS.BrowserSession(1234, fresh=True) as s:
+            s.navigate("https://example.test/")
+            assert s.eval("1+1") == "value"
+        assert ("Page.enable", {}) in sent
+        assert ("Page.navigate", {"url": "https://example.test/"}) in sent
+        assert closed == ["sock", ("tab", "T")]
+        # keep_tab leaves the tab open for the next merchant
+        closed.clear()
+        s2 = BS.BrowserSession(1234, fresh=True)
+        s2.close(keep_tab=True)
+        assert closed == ["sock"]
+    finally:
+        HV._attach, HV._close_tab, HV._ev = old
+
+
 def test_best_fares_dispatches_through_the_registry():
     import best_fares as BF
     assert BF.PROVIDERS is FP.REGISTRY
