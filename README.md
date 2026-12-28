@@ -525,8 +525,9 @@ It does not open them.
 - **Wego totals with children are estimates;** Google prices children exactly.
 - **A `best_fares.py` search with Wego took 35 to 59 s** because Wego collects prices from many sellers.
   `--wego-budget 20` uses prices within 20 seconds (in a test it missed fares up to 11 cheaper).
-- **Search times differ.** On one computer, a one-way search took 10 to 16 s and a return search took
-  11 to 54 s. A multi-city search on one ticket took 24 to 47 s.
+- **Search times differ.** On 28 Dec 2026, 52 live searches ran on one Windows computer. A
+  one-way search took 12 to 29 s and a return search took 19 to 40 s. A multi-city search on one ticket
+  took 19 to 45 s. A slow answer from Google can make a search take longer than these times.
 - **Wego allows about 10 new searches per minute and 500 per day.** Complete searches are cached for
   1 h (`wego.py --no-cache` bypasses this). The airline list has about 95 sites; an airline it misses
   is hidden as an agency — add its domain or set `FTP_AIRLINE_DIRECT` for one run.
