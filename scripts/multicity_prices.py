@@ -18,6 +18,7 @@ Each positional arg is one leg as DEP:ARR:YYYY-MM-DD.
 import itertools
 import os
 import sys
+import time
 
 # PYTHONPATH defence: see fix_path() in _common.py.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -232,6 +233,129 @@ def _leg_json(fr):
     }
 
 
+BROWSER_ROW_JS = r"""
+(() => {
+  const seen = new Set(), out = [];
+  const leaf = [...document.querySelectorAll('*')].filter(
+    e => e.children.length === 0 && e.textContent.trim() === 'entire trip');
+  for (const e of leaf) {
+    let p = e;
+    for (let i = 0; i < 12 && p; i++, p = p.parentElement) {
+      if (!p.querySelector) continue;
+      const txt = (p.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!txt.includes('entire trip')) continue;
+      let label = null;
+      for (const x of p.querySelectorAll('[role="text"][aria-label]')) {
+        const a = x.getAttribute('aria-label') || '';
+        if (/^\s*[\d,.]+\s+[A-Za-z]/.test(a) && !/\bof\b/i.test(a) && !/emission|carbon/i.test(a)) {
+          label = a; break;
+        }
+      }
+      if (!label) continue;
+      if (seen.has(txt)) break;
+      seen.add(txt);
+      out.push({label, text: txt});
+      break;
+    }
+  }
+  return JSON.stringify(out.slice(0, 40));
+})()
+"""
+
+
+def browser_itineraries(legs, currency=None, *, adults=1, children=0, cabin="economy",
+                        top=6, port=None):
+    """Select the cheapest option on each leg of Google's rendered multi-city page.
+
+    The page exposes whole-trip totals on its first-leg rows and advances to the next leg when a
+    row is selected. Returns [(total, [leg_dict, ...]), ...] (currently the cheapest complete path).
+    """
+    import json
+    import browser
+    import hotel_verify as HV
+    from gf_page import multi_page_url
+
+    base, _how, _ver, _note = browser.find()
+    port = browser.port_of(base) if port is None else port
+    url = multi_page_url(legs, currency=currency, adults=adults, children=children, cabin=cabin)
+    tab, sock, cdp = HV._attach(port, fresh=True)
+    try:
+        cdp("Page.enable", {})
+        cdp("Page.navigate", {"url": url})
+        ready = HV._wait_for(
+            lambda: bool(HV._ev(cdp, "document.body && document.body.innerText.includes('entire trip')")),
+            20, 0.4)
+        if not ready:
+            raise SearchUnavailable(RuntimeError("multi-city page returned no readable results"))
+        chosen = []
+        for _i in range(len(legs)):
+            pick = HV._wait_for(
+                lambda: HV._ev(cdp, BROWSER_PICK_JS), 10, 0.4)
+            if not pick:
+                break
+            try:
+                row = json.loads(pick)
+            except ValueError:
+                break
+            if row.get("error"):
+                break
+            chosen.append(row)
+            if len(chosen) >= len(legs):
+                break
+            HV._wait_for(
+                lambda: bool(HV._ev(cdp, "document.body && document.body.innerText.includes('entire trip')")),
+                10, 0.4)
+            time.sleep(0.4)
+    finally:
+        sock.close()
+        HV._close_tab(tab["id"], port)
+    if not chosen:
+        return []
+    total = float(chosen[-1].get("price") or chosen[0].get("price") or 0)
+    legs_out = []
+    for i, (dep, arr, date) in enumerate(legs):
+        txt = chosen[i].get("text") if i < len(chosen) else None
+        legs_out.append({"from": dep, "to": arr, "date": date, "summary": txt})
+    return [(total, legs_out)]
+
+
+BROWSER_PICK_JS = r"""
+(() => {
+  const items = [], seen = new Set();
+  const leaf = [...document.querySelectorAll('*')].filter(
+    e => e.children.length === 0 && e.textContent.trim() === 'entire trip');
+  for (const e of leaf) {
+    let p = e;
+    for (let i = 0; i < 12 && p; i++, p = p.parentElement) {
+      if (!p.querySelector) continue;
+      const txt = (p.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!txt.includes('entire trip')) continue;
+      let label = null;
+      for (const x of p.querySelectorAll('[role="text"][aria-label]')) {
+        const a = x.getAttribute('aria-label') || '';
+        if (/^\s*[\d,.]+\s+[A-Za-z]/.test(a) && !/of/i.test(a) && !/emission|carbon/i.test(a)) {
+          label = a; break;
+        }
+      }
+      if (!label) continue;
+      if (seen.has(txt)) break;
+      seen.add(txt);
+      const m = label.match(/^\s*([\d,.]+)/);
+      if (!m) break;
+      items.push({price: parseFloat(m[1].replace(/,/g, '')), text: txt, p});
+      break;
+    }
+  }
+  if (!items.length) return JSON.stringify({error: 'no rows'});
+  items.sort((a, b) => a.price - b.price);
+  const x = items[0];
+  const b = x.p.querySelector('[role="button"]') || x.p;
+  b.click();
+  return JSON.stringify({price: x.price, text: x.text});
+})()
+"""
+
+
 def _row_str(r):
     arr = str(r.get("arrive") or "?")
     if r.get("plus_days"):
@@ -266,19 +390,33 @@ def _main(argv):
             raise InputError(f"bad leg {s!r}: expected DEP:ARR:YYYY-MM-DD")
         legs.append((parts[0].strip().upper(), parts[1].strip().upper(), parts[2].strip()))
     ticket_mode = "one_ticket"
+    ticket_source = None
     native_error = None
+    browser_error = None
     its = []
     if a.mode in ("auto", "one-ticket"):
         try:
             kw = {"retries": 1} if a.mode == "auto" else {}
             its = itineraries(legs, currency=a.currency, adults=a.adults,
                               children=a.children, cabin=a.cabin, **kw)
+            if its:
+                ticket_source = "native_rpc"
         except (SearchBackendError, SearchUnavailable) as e:
             native_error = e
-            if a.mode == "one-ticket":
-                raise
+    if not its and a.mode in ("auto", "one-ticket"):
+        try:
+            its = browser_itineraries(legs, currency=a.currency, adults=a.adults,
+                                      children=a.children, cabin=a.cabin, top=a.top)
+            if its:
+                ticket_source = "browser_page"
+        except Exception as e:
+            browser_error = e
+        if not its and a.mode == "one-ticket":
+            raise (native_error or browser_error or SearchUnavailable(RuntimeError(
+                "multi-city page returned no results")))
     if a.mode in ("auto", "separate") and not its:
         ticket_mode = "separate_tickets"
+        ticket_source = "separate_legs"
         its = separate_itineraries(legs, currency=a.currency, adults=a.adults,
                                    children=a.children, cabin=a.cabin, top=a.top)
         if not its and native_error is not None:
@@ -287,11 +425,13 @@ def _main(argv):
     def _payload(rows):
         return {"legs": [" -> ".join(x) for x in legs], "currency": a.currency,
                 "adults": a.adults, "children": a.children, "cabin": a.cabin,
-                "mode": ticket_mode,
+                "mode": ticket_mode, "source": ticket_source,
                 "warning": SEPARATE_WARNING if ticket_mode == "separate_tickets" else None,
                 "one_ticket_error": str(native_error)[:200] if native_error else None,
-                "itineraries": [{"total": t, "legs": ([_leg_json(lr) for lr in lrs]
-                                                       if ticket_mode == "one_ticket" else lrs)}
+                "browser_error": str(browser_error)[:200] if browser_error else None,
+                "itineraries": [{"total": t,
+                                 "legs": ([_leg_json(lr) for lr in lrs]
+                                          if ticket_source == "native_rpc" else lrs)}
                                 for t, lrs in rows[:a.top]]}
 
     if not its:
@@ -327,11 +467,20 @@ def _main(argv):
     print(f"MULTI-CITY {label}  ({a.currency}, {who}, {a.cabin})\n")
     if ticket_mode == "separate_tickets":
         print(SEPARATE_WARNING + "\n")
+    elif ticket_source == "browser_page":
+        print("Google's rendered multi-city page shows the whole-trip total; the first-leg "
+              "option is shown below (open the page to see every leg).\n")
     for total, lrs in its[:a.top]:
         print(f"{a.currency} {int(total)} TOTAL")
         for i, lr in enumerate(lrs, 1):
-            if ticket_mode == "separate_tickets":
+            if ticket_source == "separate_legs":
                 print(f"    leg{i}: {_row_str(lr)}")
+            elif ticket_source == "browser_page":
+                if i == 1:
+                    print(f"    leg{i}: {lr.get('summary') or '?'}")
+                else:
+                    print(f"    leg{i}: {lr.get('from')}->{lr.get('to')} {lr.get('date')} "
+                          "(choose on Google)")
             elif a.detail:
                 dl = _leg_detail(lr)
                 print(f"    leg{i}: {dl[0]}")

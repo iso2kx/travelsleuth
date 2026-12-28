@@ -268,7 +268,7 @@ Use `--help` on any script for all options.
 | `best_fares.py` | Search one route on several sources (start here) |
 | `trip_planner.py` | Add up flights and hotels for a trip with several stops |
 | `split_tickets.py` | Price separate tickets through a hub |
-| `multicity_prices.py` | Price a multi-city trip; one ticket if Google allows it, else separate live-quoted legs |
+| `multicity_prices.py` | Price a multi-city trip; one ticket via RPC/browser page, else separate live-quoted legs |
 | `discover.py`, `explore.py` | Find cheap destinations from one airport |
 | `fare_watch.py` | Record a fare and alert on a target price or new low |
 | `scan_legs.py` | Tell a route with no flights from a failed search |
@@ -296,7 +296,7 @@ python3 scripts/hotelist.py search Lisbon --max-usd 150
 # Flights and hotel for a whole trip, with live room checks
 python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17 --verify-hotels
 
-# Multi-city: tries one ticket, then falls back to separate live-quoted legs
+# Multi-city: one-ticket via the blocked RPC or rendered browser page, else separate live-quoted legs
 python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
 
 # Cheap destinations in Europe (or --prefilter 12 for a faster shortlist)

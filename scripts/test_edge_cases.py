@@ -1136,6 +1136,9 @@ def test_multicity_falls_back_to_separate_tickets():
     def boom(*a, **k):
         raise M.SearchBackendError(13, 300)
 
+    def no_browser(*a, **k):
+        raise RuntimeError("no browser")
+
     def sep(legs, **k):
         return [(336.0, [
             {"from": "JFK", "to": "LHR", "date": IN, "price": 200.0, "airlines": "BA",
@@ -1144,7 +1147,7 @@ def test_multicity_falls_back_to_separate_tickets():
              "stops": 0, "dur_min": 80, "depart": "09:00", "arrive": "11:20"},
         ])]
 
-    with patched(M, itineraries=boom, separate_itineraries=sep):
+    with patched(M, itineraries=boom, browser_itineraries=no_browser, separate_itineraries=sep):
         code, out, err = run_main(M._main, [f"JFK:LHR:{IN}", f"LHR:CDG:{OUT}",
                                             "--mode", "auto", "--json"])
     assert code == 0, (code, out, err)

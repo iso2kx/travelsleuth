@@ -116,9 +116,33 @@ def encode_tfs(dep, arr, date, ret=None, *, adults=1, children=0, cabin="economy
     return base64.urlsafe_b64encode(payload).decode().rstrip("=")
 
 
+def encode_multi_tfs(legs, *, adults=1, children=0, cabin="economy", stops=None):
+    """Multi-city `tfs`: repeat field 3 for every leg and set trip type 3."""
+    ms = _STOPS.get(stops, None)
+    if stops in ("nonstop", "0", 0):
+        ms = 0
+    elif stops in ("1", 1):
+        ms = 1
+    elif stops in ("2", 2):
+        ms = 2
+    body = b"".join(_ld(3, _leg(date, dep, arr, ms)) for dep, arr, date in legs)
+    payload = _vi(1, 28) + _vi(2, 2) + body
+    payload += b"".join(_vi(8, 1) for _ in range(int(adults)))
+    payload += b"".join(_vi(8, 2) for _ in range(int(children)))
+    payload += _vi(9, _CABIN.get(cabin, 1)) + _vi(14, 1) + _vi(19, 3)
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
 def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
     currency = _cur(currency)
     q = {"tfs": encode_tfs(dep, arr, date, ret, **kw), "hl": "en", "curr": currency}
+    return BASE + "?" + urllib.parse.urlencode(q)
+
+
+def multi_page_url(legs, *, currency=None, **kw):
+    """Public multi-city Google Flights URL (browser-only: the page fetches rows via signed RPC)."""
+    currency = _cur(currency)
+    q = {"tfs": encode_multi_tfs(legs, **kw), "hl": "en", "curr": currency}
     return BASE + "?" + urllib.parse.urlencode(q)
 
 
