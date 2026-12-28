@@ -867,6 +867,15 @@ def test_best_hotels_warns_about_fees_paid_at_the_hotel():
     assert code == 0 and "resort fee" in out, out
 
 
+def test_fli_base64_warning_is_hidden():
+    """Python 3.15 warns when fli decodes Google's currency token; the user can do nothing about it."""
+    import warnings
+    from fli.core import currency
+    with warnings.catch_warnings(record=True) as seen:
+        currency._decode_token("ab+/ab+/")
+    assert not seen, [str(w.message) for w in seen]
+
+
 def test_names_in_other_scripts():
     import hotel_compare as C
     import hotel_watch as W

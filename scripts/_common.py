@@ -9,6 +9,7 @@ Provides:
     network failure prints one clear line and exits 2 instead of a traceback
   - parse_amount(): the ONE price-text parser ("1.033,50 €", "1'033", "US$1,033.50")
 """
+import warnings
 import os
 import sys
 import json
@@ -413,6 +414,12 @@ def install_fli_error_detection():
 # PYTHONPATH entries containing one of these markers are dropped unless they belong to the running
 # interpreter. Override with FTP_FOREIGN_PATH_MARKERS=a,b (empty = drop nothing).
 _FOREIGN_DEFAULT = ""  # e.g. "some-agent/venv" to drop a parent process's venv from PYTHONPATH
+
+
+# Python 3.15 warns that a later version will drop "+" and "/" in URL-safe Base64. fli 0.9.0 decodes Google's
+# currency token that way. The result is still correct; fli must change this before that later version.
+warnings.filterwarnings("ignore", message="invalid character .* in URL-safe Base64", category=FutureWarning,
+                        module=r"fli\.")
 
 
 def fix_path():
