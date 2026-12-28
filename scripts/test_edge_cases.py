@@ -1467,6 +1467,25 @@ def test_return_lists_plain_first_then_browser():
         assert [p[1].price for p in pairs] == [257.0] and asked == want, (pairs, asked)
 
 
+def test_return_list_without_prices_is_not_a_good_read():
+    """28 Dec 2026: SIN-CDG showed 668, and the 609 trip was lost without a warning."""
+    import gf_page as GP
+    cheap, dear = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "28", "JFK", "LAS", IN, 352.0)
+    unpriced, priced = _flight("B6", "348", "LAS", "JFK", OUT, None), _flight("B6", "348", "LAS", "JFK", OUT, 257.0)
+    other = _flight("AA", "556", "LAS", "JFK", OUT, 352.0)
+    for in_browser, want, failed in ((priced, [257.0, 352.0], 0), (unpriced, [352.0], 1)):
+        def page(*a, selected=None, browser=False, **k):
+            if selected is None:
+                return {"flights": [cheap, dear]}
+            if selected.legs[0].flight_number == "28":
+                return {"flights": [other]}
+            return {"flights": [in_browser if browser else unpriced]}
+        stats = {}
+        with patched(GP, read_page=page):
+            pairs = GP.search_page("JFK", "LAS", IN, OUT, currency="USD", browser=True, stats=stats)
+        assert [p[1].price for p in pairs] == want and stats["failed"] == failed, (pairs, stats)
+
+
 def test_empty_answers_are_not_trusted():
     import gf_browser as GB
     import gf_page as GP

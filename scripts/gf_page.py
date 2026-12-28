@@ -361,7 +361,7 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
     pairs, err, attempts, checked, failed = [], None, 3, 0, 0
 
     def returns(ob):
-        """The plain page is faster and enough when it lists return flights; if not, use the browser."""
+        """The plain page is faster and enough when it lists return flights with a price; if not, use the browser."""
         for b in ((False, True) if browser else (False,)):
             try:
                 back = read_page(dep, arr, date, ret, selected=ob, attempts=attempts, **{**kw, "browser": b})["flights"]
@@ -371,7 +371,7 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
                 if b == browser:
                     raise
                 continue
-            if b == browser or any(_is_return(ob, rb, ret) for rb in back):
+            if b == browser or any(rb.price is not None and _is_return(ob, rb, ret) for rb in back):
                 return back
     todo = outs[:max(1, int(top_n))]
     for i, ob in enumerate(todo):
@@ -381,6 +381,8 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
             back = returns(ob)
             if back and not any(_is_return(ob, rb, ret) for rb in back):
                 raise PageError("Google ignored the chosen outbound flight")
+            if back and not any(rb.price is not None and _is_return(ob, rb, ret) for rb in back):
+                raise PageError("Google listed the return flights without a price")
         except Refused as e:  # Google said stop: the outbounds left over are not checked
             err, failed = e, failed + len(todo) - i
             break
