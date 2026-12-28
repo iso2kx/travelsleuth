@@ -21,6 +21,13 @@ Photos and reviews an AI agent can read. No API key, no account.**
 
 </div>
 
+> [!NOTE]
+> travelsleuth is an unofficial, free, open-source tool for personal trips. It is not connected with or
+> approved by Google, Booking.com, Agoda, Trip.com or the other sites. It reads websites, not official
+> APIs, so a site change or a block can break a search at any time. It is not for commercial use of
+> those sites' data. Check the price on the seller's site before you pay. For details, read
+> [Browser tools and terms](#browser-tools-and-terms).
+
 ## Quick start
 
 You need Python 3.10 or later.
@@ -165,6 +172,12 @@ Use `--sources google,wego` for a fast browser-free answer, or `--near LAT,LON` 
 Booking, Agoda and Trip.com need a browser; Google and Wego do not. For Trip.com alone,
 `python3 scripts/tripcom_value.py area "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17`
 adds private-room filters and room-level inspection.
+
+`area_search.py` accepts a place only if it is in the city that you name: within 100 km of the city
+centre, or inside the city's OpenStreetMap boundary box. It never uses a place with the same name in
+another city. The output prints the name and position of the place. Check them, because a small
+business can have the same name as a landmark. If the place search does not complete, the tool says so.
+That does not mean that the place does not exist. `--near LAT,LON` skips the place search.
 
 ### Watch a booked hotel for a price drop
 
@@ -387,6 +400,9 @@ as an agency without editing the file.
 `FTP_FLIGHT_BROWSER` and `FTP_CDP_URL` control the browser for flights (see
 [Browser tools and terms](#browser-tools-and-terms)).
 
+`FTP_GEOCODER_URL` sets another Nominatim server for place search. Give the full search address, for
+example `https://example.org/search`.
+
 </details>
 
 ## Cache
@@ -399,6 +415,9 @@ are fast and gentle on rate limits. Inspect with `cache.py stats` or `cache.py l
 
 `hotel_verify.py` and `tripcom_value.py` use a browser, as do the opt-in live paths
 (`hotel_fares.py --verify`, `trip_planner.py --verify-hotels`, `hotel_watch.py --verify`). None log in.
+
+When a script ends, the tool closes the browser that it started. It never closes a browser that you
+opened. During a search, a browser icon can appear on the taskbar.
 
 > [!WARNING]
 > **Terms of use.** Booking.com and Agoda do not allow automated access, including AI assistants
@@ -535,6 +554,19 @@ Script self-tests: `gf_browser.py --selftest`, `browser.py --selftest`, `hotel_c
 GitHub Actions runs these on Linux and Windows with Python 3.10 and 3.13. A separate weekly workflow
 (`live-canary.yml`, also runnable on demand) does one gentle live flight and hotel search to flag
 site markup drift.
+
+## Credits
+
+- Place search and walking distances use OpenStreetMap data:
+  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licence ODbL.
+- Place search uses the public Nominatim server. Its
+  [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most 1 request per
+  second and no bulk use. The tool keeps places for 30 days and empty answers for 1 day.
+- `scripts/airlines.json` comes from
+  [OpenTravelData](https://github.com/opentraveldata/opentraveldata), licence
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: the file keeps only active
+  airlines with a two-character code, and `scripts/airlines_fixups.json` corrects a few names.
+  `scripts/update_airlines.py` refreshes the file.
 
 ## License
 

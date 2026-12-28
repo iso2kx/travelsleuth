@@ -137,6 +137,7 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
    from `hotel_verify.py`. Separate dorm beds and capsules from private rooms; `--private` removes
    them. When `hotel_verify.py` shows `↳` lines, give the user each site's price for that hotel,
    and say if the line is marked `room may differ` or `room not named`.
+   Before you use an `area_search.py` hotel list, check the printed place name and position.
 8. **Prices change.** Re-check before booking, and give the printed booking link, not a site name.
    Google's list can change from one load to the next, so one search does not prove the lowest fare.
 9. **Do not upgrade `fli`** past 0.9.0 (`pip install flights==0.9.0`). Version 0.11 reads the results page only
