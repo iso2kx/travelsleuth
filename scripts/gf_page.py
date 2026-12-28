@@ -28,9 +28,11 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
+from _common import (fix_path, cache_get, cache_set, normalize_currency, airports,  # noqa: E402
                      check_dates, run_cli)
 fix_path()
+import transport  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 BASE = "https://www.google.com/travel/flights"
 _CABIN = {"economy": 1, "premium": 2, "business": 3, "first": 4}
@@ -124,12 +126,15 @@ def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
 
 # ---- fetch + parse -----------------------------------------------------------
 def _fetch(url):
-    from curl_cffi import requests
-    throttle()
-    r = requests.get(url, impersonate="chrome", timeout=30)
-    if r.status_code != 200:
-        raise PageError(f"HTTP {r.status_code}")
-    return r.text
+    # Google rejects a Python TLS fingerprint: this one source needs Chrome impersonation.
+    # No transport retries here -- _fetch_ds1 owns the attempt loop for the page.
+    try:
+        return transport.request_text(
+            url, source="google_page",
+            policy=transport.HttpPolicy(retries=0, timeout=30, backend="curl_cffi",
+                                        impersonate="chrome"))
+    except ProviderError as e:
+        raise PageError(e.message) from None
 
 
 def _fetch_ds1(url, attempts=3):

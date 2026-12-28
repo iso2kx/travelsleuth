@@ -81,6 +81,8 @@ from datetime import date, datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, backoff, cache_get, cache_set, check_dates, normalize_currency,  # noqa: E402
                      pace_fault, pace_ok, parse_amount, run_cli, throttle)
+import transport  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 
 # ---- ts= protobuf builder (Google Hotels current schema) --------------------
@@ -137,11 +139,9 @@ _http_local = threading.local()
 
 
 def _http_client():
-    c = getattr(_http_local, "client", None)
-    if c is None:
-        import primp
-        c = _http_local.client = primp.Client(impersonate=_IMPERSONATE)
-    return c
+    """Kept for callers that still want the primp client (area_search image prefetch);
+    the transport's primp backend owns the thread-local client."""
+    return transport.primp_client(_IMPERSONATE)
 
 # ONE currency-aware price regex, shared by the card parser AND the merchant
 # scraper. These were previously two divergent copies and the card one lacked
@@ -280,18 +280,23 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
     if _page_cache is not None and url in _page_cache:
         return _page_cache[url]
 
-    if client is None:
-        client = _http_client()
-
     result = {"status": "error", "offers": []}
     for attempt in range(max(1, int(retries) + 1)):
         try:
-            doc = _P(client.get(url, timeout=timeout).text)
+            if client is None:
+                html = transport.request_text(
+                    url, source="google_hotels",
+                    policy=transport.HttpPolicy(retries=0, timeout=timeout, backend="primp",
+                                                impersonate=_IMPERSONATE))
+            else:
+                html = client.get(url, timeout=timeout).text
+            doc = _P(html)
         except Exception:
             result = {"status": "error", "offers": []}
             if attempt < retries:
                 time.sleep(1.0 + attempt)
             continue
+
 
         found = {}
 
@@ -355,10 +360,14 @@ def fetch(params, location):
     if not location:
         raise InputError("No location provided for hotel search.")
     slug = location.strip().replace(" ", "+").lower()
-    res = _http_client().get(f"https://www.google.com/travel/hotels/{slug}", params=params)
-    if res.status_code != 200:
-        raise RuntimeError(f"Google Hotels returned HTTP {res.status_code}")
-    return res
+    # Google Hotels fingerprints TLS: this one source needs Chrome impersonation.
+    try:
+        return transport.request_text(
+            f"https://www.google.com/travel/hotels/{slug}", source="google_hotels",
+            policy=transport.HttpPolicy(retries=0, timeout=30, backend="primp",
+                                        impersonate=_IMPERSONATE, params=params))
+    except ProviderError as e:
+        raise RuntimeError(f"Google Hotels fetch failed: {e.message}") from None
 
 
 def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4, cache_ttl=3600,
@@ -398,7 +407,7 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
                 backoff(attempt)
                 continue
             raise RuntimeError(f"{e} on {tries} tries; wait a minute and run again") from None
-        rows = parse_cards(res.text, nights, currency)
+        rows = parse_cards(res, nights, currency)
         if rows:
             pace_ok()
             break

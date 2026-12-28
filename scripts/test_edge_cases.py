@@ -613,12 +613,9 @@ def test_google_hotels_retries_and_never_caches_nothing():
     import hotel_fares as G
     calls = []
 
-    class Page:
-        text = "<html></html>"
-
     def empty(*a):
         calls.append(1)
-        return Page()
+        return "<html></html>"  # fetch() returns the page HTML
     with patched(G, fetch=empty, backoff=lambda *a: None, throttle=lambda *a, **k: None) if hasattr(G, "backoff") else \
             patched(_common, backoff=lambda *a: None):
         for _ in range(2):
@@ -879,13 +876,12 @@ def test_google_hotels_adults_encoded():
     raises(_common.InputError, G.build_ts, "Lisbon", IN, OUT, "EUR", children_ages=(18,))
     calls = []
 
-    class Page:
-        text = ("<div class='uaTTDe'><h2 class='BgYkof'>Hotel A</h2><a href='/travel/x'></a>"
-                "<b>€100 €300 total 3 nights</b></div>")
+    page = ("<div class='uaTTDe'><h2 class='BgYkof'>Hotel A</h2><a href='/travel/x'></a>"
+            "<b>€100 €300 total 3 nights</b></div>")
 
     def fetch(params, location):
         calls.append(params["ts"])
-        return Page()
+        return page
     _common.cache_clear()
     with patched(G, fetch=fetch, throttle=lambda *a, **k: None, backoff=lambda *a, **k: None):
         a = G.run("AdultTestCity", IN, OUT, currency="EUR", adults=1, tries=1, cache_ttl=3600)

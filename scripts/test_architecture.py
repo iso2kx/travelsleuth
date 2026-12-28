@@ -147,6 +147,70 @@ def test_hotel_sources_use_the_provider_contract():
     assert HP.GoogleHotels().capabilities >= {"hotels", "dated_prices"}
 
 
+def test_transport_impersonating_backends():
+    import sys
+    import types
+    import transport
+
+    class Resp:
+        status_code = 200
+        content = b"ok"
+        text = "ok"
+
+    seen = []
+    fake_cc = types.SimpleNamespace(
+        request=lambda *a, **k: (seen.append(("curl_cffi", k)) or Resp()))
+    cc_pkg = types.ModuleType("curl_cffi")
+    cc_pkg.requests = fake_cc
+
+    class FakePrimpClient:
+        def __init__(self, impersonate=None):
+            seen.append(("primp", {"impersonate": impersonate}))
+
+        def get(self, url, **k):
+            seen.append(("primp.get", k))
+            return Resp()
+
+    primp_mod = types.ModuleType("primp")
+    primp_mod.Client = FakePrimpClient
+    old = (sys.modules.get("curl_cffi"), sys.modules.get("primp"))
+    sys.modules["curl_cffi"], sys.modules["primp"] = cc_pkg, primp_mod
+    transport._PRIMP_LOCAL.__dict__.clear()
+    try:
+        out = transport.request_bytes(
+            "https://x.test/", policy=transport.HttpPolicy(retries=0, backend="curl_cffi",
+                                                          impersonate="chrome"))
+        assert out == b"ok" and seen[0][0] == "curl_cffi"
+        assert seen[0][1]["impersonate"] == "chrome"
+        out2 = transport.request_bytes(
+            "https://x.test/", policy=transport.HttpPolicy(retries=0, backend="primp",
+                                                          impersonate="chrome"))
+        assert out2 == b"ok" and seen[-1][0] == "primp.get"
+    finally:
+        for name, mod in zip(("curl_cffi", "primp"), old):
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
+        transport._PRIMP_LOCAL.__dict__.clear()
+
+
+def test_impersonating_sources_go_through_the_transport():
+    import transport
+    import gf_page
+    import hotel_fares
+    seen = []
+    old = transport.request_text
+    transport.request_text = lambda url, **kw: (seen.append(kw["policy"]) or "<html></html>")
+    try:
+        gf_page._fetch("https://www.google.com/travel/flights?tfs=x")
+        hotel_fares.fetch({"ts": "x", "hl": "en"}, "Lisbon")
+        assert seen[0].backend == "curl_cffi" and seen[0].impersonate == "chrome"
+        assert seen[1].backend == "primp" and seen[1].params
+    finally:
+        transport.request_text = old
+
+
 def test_browser_session_owns_the_tab_and_socket():
     import browser_session as BS
     import hotel_verify as HV

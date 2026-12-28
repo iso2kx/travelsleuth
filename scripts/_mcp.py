@@ -6,17 +6,27 @@ Skiplagged has its own client in skiplagged.py (stateless server, older code).
 """
 import http.client
 import json
+import os
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from provider_api import ProviderError  # noqa: E402
+
 PROTO = "2025-03-26"
 UA = "travelsleuth/2.1.0"
 
 
-class McpError(RuntimeError):
-    """The server refused the call (HTTP error, JSON-RPC error or isError)."""
+class McpError(ProviderError):
+    """The server refused the call (HTTP error, JSON-RPC error or isError).
+
+    A ProviderError, so callers can treat an MCP source like any other provider fault."""
+
+    def __init__(self, message, *, source="mcp", retryable=True):
+        super().__init__(source, message, retryable=retryable)
 
 
 def parse_rpc(body, who):

@@ -14,6 +14,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import airports, check_dates, run_cli  # noqa: E402
+import transport  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 API = "https://www.trip.com/restapi/soa2/27015/FlightListSearchSSE"
 
 
@@ -92,16 +94,21 @@ def parse(d):
 def fares(dep, arr, date, currency=None, adults=1, bag=True):
     import settings as S
     currency = S.cur(currency)
-    from curl_cffi import requests
     h = {"content-type": "application/json; charset=utf-8", "accept": "text/event-stream",
          "currency": currency, "locale": _loc(), "x-ctx-Currency": currency, "x-ctx-Locale": _loc(),
          "origin": "https://www.trip.com", "referer": link(dep, arr, date, currency)}
-    r = requests.post(API, data=json.dumps(body(dep.upper(), arr.upper(), date, currency, adults, bag)),
-                      headers=h, impersonate="chrome", timeout=60)
-    r.raise_for_status()
-    ev = [json.loads(l[5:]) for l in r.text.splitlines() if l.startswith("data:")]
+    # Trip.com fingerprints TLS: this call needs Chrome impersonation.
+    try:
+        text = transport.request_text(
+            API, method="POST", data=json.dumps(body(dep.upper(), arr.upper(), date, currency, adults, bag)),
+            headers=h, source="tripcom_flights",
+            policy=transport.HttpPolicy(retries=0, timeout=60, backend="curl_cffi",
+                                        impersonate="chrome"))
+    except ProviderError as e:
+        raise RuntimeError(f"Trip.com API error: {e.message[:300]}") from None
+    ev = [json.loads(l[5:]) for l in text.splitlines() if l.startswith("data:")]
     if not ev or ev[0].get("head", {}).get("retCode") != "SUCCESS":
-        raise RuntimeError(f"Trip.com API error: {r.text[:300]}")
+        raise RuntimeError(f"Trip.com API error: {text[:300]}")
     rows = {}
     for e in ev:  # later SSE events can add itineraries; keep the cheapest per flight combo
         for x in parse(e):
