@@ -290,7 +290,10 @@ _GRPC_NAMES = {3: "INVALID_ARGUMENT", 5: "NOT_FOUND", 7: "PERMISSION_DENIED",
                16: "UNAUTHENTICATED", **_GRPC_TRANSIENT}
 
 
-class SearchBackendError(RuntimeError):
+from provider_api import ProviderError  # noqa: E402
+
+
+class SearchBackendError(ProviderError):
     """Google returned a gRPC error envelope behind HTTP 200.
 
     `code` is the canonical gRPC status; `retryable` says whether backing off
@@ -301,11 +304,12 @@ class SearchBackendError(RuntimeError):
     def __init__(self, code, body_len=0):
         self.code = code
         self.name = _GRPC_NAMES.get(code, "UNKNOWN_%s" % code)
-        self.retryable = code in _GRPC_TRANSIENT
         super().__init__(
+            "google",
             "Google returned gRPC %s (%s) behind HTTP 200 [%d bytes] — "
             "transient backend error, NOT an empty route."
-            % (code, self.name, body_len))
+            % (code, self.name, body_len),
+            retryable=code in _GRPC_TRANSIENT)
 
 
 class SearchUnavailable(SearchBackendError):
@@ -313,9 +317,10 @@ class SearchUnavailable(SearchBackendError):
     "unknown", never "this route has no flights"."""
 
     def __init__(self, exc):
-        self.code, self.name, self.retryable = "none", type(exc).__name__, True
-        RuntimeError.__init__(self, f"Google search did not complete ({type(exc).__name__}: {str(exc)[:160]}). "
-                                    "NOT an empty route.")
+        self.code, self.name = "none", type(exc).__name__
+        ProviderError.__init__(self, "google",
+                               f"Google search did not complete ({type(exc).__name__}: {str(exc)[:160]}). "
+                               "NOT an empty route.", retryable=True)
 
 
 def _wrb_error_code(body):

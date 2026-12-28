@@ -244,6 +244,33 @@ def test_browser_session_owns_the_tab_and_socket():
         HV._attach, HV._close_tab, HV._ev = old
 
 
+def test_transport_cache_and_error_taxonomy():
+    import transport
+    import _common
+    calls = []
+    old_fetch, old_throttle = transport._fetch_once, transport.throttle
+    transport._fetch_once = lambda *a, **k: (calls.append(1) or b"payload")
+    transport.throttle = lambda *a, **k: None
+    try:
+        p = transport.HttpPolicy(cache_ttl=60, retries=0)
+        a = transport.request_text("https://x.test/c", cache_key=("arch_cache_test",), policy=p)
+        b = transport.request_text("https://x.test/c", cache_key=("arch_cache_test",), policy=p)
+        assert a == b == "payload" and len(calls) == 1, "a cached source must not be fetched twice"
+    finally:
+        transport._fetch_once, transport.throttle = old_fetch, old_throttle
+        _common.cache_clear()
+
+    # every source fault is catchable as one type
+    import browser
+    import gf_page
+    import skiplagged
+    for exc in (_common.SearchBackendError(13), _common.SearchUnavailable(OSError("x")),
+                browser.NoBrowser("nope"), gf_page.PageError("drift"),
+                skiplagged.SkiplaggedError("down")):
+        assert isinstance(exc, ProviderError), type(exc).__name__
+        assert exc.source and isinstance(exc.retryable, bool)
+
+
 def test_best_fares_dispatches_through_the_registry():
     import best_fares as BF
     assert BF.PROVIDERS is FP.REGISTRY

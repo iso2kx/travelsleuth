@@ -43,8 +43,11 @@ _HEADING = re.compile(r"Prices are currently\s*(?:<[^>]+>\s*)*(low|typical|high)
 _DS1 = re.compile(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", re.S)
 
 
-class PageError(RuntimeError):
+class PageError(ProviderError):
     """The page loaded but did not carry readable results (markup drift / block)."""
+
+    def __init__(self, message, *, retryable=True, source="google_page"):
+        super().__init__(source, message, retryable=retryable)
 
 
 # ---- tfs protobuf encoder (field numbers from viajante/tfs.py, MIT) ----------

@@ -50,8 +50,11 @@ INTERLINE_RULES = ("VIRTUAL-INTERLINE: separate tickets - a missed connection is
                    "protected; re-check bags and immigration at the hub.")
 
 
-class SkiplaggedError(RuntimeError):
-    pass
+class SkiplaggedError(ProviderError):
+    """Skiplagged refused or could not answer; a source fault, not an empty result."""
+
+    def __init__(self, message, *, retryable=True):
+        super().__init__("skiplagged", message, retryable=retryable)
 
 
 def _post(payload):

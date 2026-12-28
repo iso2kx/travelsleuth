@@ -67,8 +67,8 @@ def main(argv=None):
     else:
         print("fetching OpenTravelData ...", file=sys.stderr)
         data = transport.request_text(
-            URL, source="opentraveldata",
-            policy=transport.HttpPolicy(retries=2, timeout=60))
+            URL, source="opentraveldata", cache_key=("opentraveldata_csv",),
+            policy=transport.HttpPolicy(retries=2, timeout=60, cache_ttl=12 * 3600))
     mapping = build(data)
     mapping.update({k.upper(): v for k, v in _fixups().items()})
     with open(a.output, "w", encoding="utf-8") as f:
