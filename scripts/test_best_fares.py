@@ -247,6 +247,7 @@ def test_airline_names():
     assert airline_name(Airline.LH) == "Lufthansa"      # fli 0.9.0 says "Lufthansa Cargo"
     assert airline_name(Airline.SQ) == "Singapore Airlines"
     assert airline_name("LH") == "Lufthansa"
+    assert airline_name("LH", provided_name="Lufthansa AG") == "Lufthansa AG"
     for code, want in (("AZ", "ITA Airways"), ("TP", "TAP Air Portugal"), ("QH", "Bamboo Airways"),
                        ("JX", "STARLUX Airlines"), ("W4", "Wizz Air Malta"), ("DK", "Sunclass Airlines"),
                        ("BY", "TUI Airways"), ("KM", "KM Malta Airlines"), ("FC", "Link Airways"),
