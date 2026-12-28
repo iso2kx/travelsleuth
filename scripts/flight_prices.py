@@ -576,6 +576,7 @@ def _run(a, cur, common):
         if a.json:
             print(json.dumps({"route": f"{a.dep}->{a.arr}", "flex": a.flex,
                               "by_price": [{"date": d, "price": p} for d, p, _ in scan],
+                              "partial_days": [d for d, _, r in scan if r.get("source") == "page"],
                               "failed_days": fares_flex.failed},
                              ensure_ascii=False)); return 0 if scan else 1
         print(f"{a.dep}->{a.arr} flex ±{a.flex}d around {a.date}  ({cur}, cheapest day first)")
@@ -583,6 +584,8 @@ def _run(a, cur, common):
             star = "  ⭐cheapest" if (d, p, r) == scan[0] else ""
             print(f"  {d}  {cur} {int(p):>6}  ({_hm(r['dur_min'])}, "
                   f"{(r.get('outbound') or r).get('airlines', '')}){star}")
+        if any(r.get("source") == "page" for _, _, r in scan):
+            print("ℹ️ Google RPC faulted: some days come from its thin results page, so a cheaper fare may be missing")
         if fares_flex.failed:
             print(f"⚠️ no answer from Google for {', '.join(fares_flex.failed)}: a cheaper day may be missing")
         return 0

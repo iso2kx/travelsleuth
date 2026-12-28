@@ -1238,6 +1238,7 @@ def test_page_session_and_bot_check():
 
     class Clock:
         sleep = staticmethod(naps.append)
+        time = staticmethod(lambda: 1000.0)
 
     def web(*answers):
         answers = list(answers)
@@ -1252,16 +1253,38 @@ def test_page_session_and_bot_check():
         Session.left = answers
         return Session
     ok, bot = (200, good, "u"), (200, check, "u")
-    with patched(GP, _session=[None], time=Clock, throttle=lambda *a: None):
+    with patched(GP, _session=[None], _refused_until=[0.0], time=Clock, throttle=lambda *a: None):
         with patched(R, Session=web(ok, bot, ok, bot, bot, bot)):
             assert GP._fetch_ds1("u")[1] == [1] and GP._fetch_ds1("u")[1] == [1]
             assert len(made) == 2 and naps == [2]  # a good session is kept; a checked one is replaced after a pause
             raises(GP.BotCheck, GP._fetch_ds1, "u")  # gives up after 3 tries
     for refused in ((429, "", "u"), (200, "x", "https://www.google.com/sorry/index")):
         S = web(refused, ok)
-        with patched(GP, _session=[None], time=Clock, throttle=lambda *a: None), patched(R, Session=S):
+        with patched(GP, _session=[None], _refused_until=[0.0], time=Clock, throttle=lambda *a: None), \
+                patched(R, Session=S):
             raises(GP.Refused, GP._fetch_ds1, "u")
-            assert len(S.left) == 1  # Google said no: not asked again
+            raises(GP.Refused, GP._fetch_ds1, "another route")
+            assert len(S.left) == 1  # Google said no: not asked again, not even for the next route
+
+
+def test_scans_mark_thin_results():
+    import discover as D
+    import flight_prices as F
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    thin, _ = _rt_fares([ob], {"411": [_flight("B6", "348", "LAS", "JFK", OUT, 257.0)]})
+    full = [{**thin[0], "source": "rpc"}]
+    for rows, partial in ((thin, True), (full, False)):
+        with patched(D, fares=lambda *a, **k: rows):
+            got = D.discover("JFK", IN, ret=OUT, dests=["LAS"], currency="USD")
+            assert [r["partial"] for r in got] == [partial], got
+            _, text, _ = run_main(D._main, ["JFK", IN, "--return", OUT, "--dests", "LAS", "--currency", "USD", "--quiet"])
+            assert ("thin results page" in text) is partial, text
+        with patched(F, fares=lambda *a, **k: rows):
+            args = ["JFK", "LAS", IN, OUT, "--flex", "1", "--currency", "USD"]
+            _, text, _ = run_main(F._main, args)
+            assert ("thin results page" in text) is partial, text
+            _, text, _ = run_main(F._main, args + ["--json"])
+            assert len(json.loads(text)["partial_days"]) == (3 if partial else 0), text
 
 
 def test_tfs_names_the_chosen_outbound():

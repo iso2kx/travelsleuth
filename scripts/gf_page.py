@@ -135,6 +135,8 @@ def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
 _BOT_CHECK = "Verifying your request"
 _session = [None]
 _session_lock = threading.Lock()
+_refused_until = [0.0]
+_REFUSED_WAIT_S = 600
 
 
 def _http():
@@ -150,10 +152,13 @@ def _http():
 
 
 def _fetch(url):
+    if time.time() < _refused_until[0]:  # a scan of many routes must not keep asking
+        raise Refused("Google refused an earlier request; not asked again for 10 minutes")
     throttle(_BASE_GAP_S)  # not the adaptive gap: RPC faults widen that one, and this page is not the RPC
     s = _http()
     r = s.get(url, timeout=30)
     if r.status_code in (403, 429) or "/sorry/" in str(r.url):
+        _refused_until[0] = time.time() + _REFUSED_WAIT_S
         raise Refused(f"Google refused the request (HTTP {r.status_code}); wait before you search again")
     if r.status_code != 200:
         raise PageError(f"HTTP {r.status_code}")
