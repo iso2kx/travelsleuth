@@ -44,6 +44,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import utf8_stdio  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 utf8_stdio()
 COMMON_PORTS = (9222, 9223, 9229)
@@ -51,8 +52,11 @@ AB_SESSION = "ftp"
 OFFSCREEN = "--window-position=-32000,-32000"
 
 
-class NoBrowser(RuntimeError):
-    pass
+class NoBrowser(ProviderError):
+    """No usable browser/CDP endpoint: a source fault, never an empty result."""
+
+    def __init__(self, message, *, retryable=False):
+        super().__init__("browser", message, retryable=retryable)
 
 
 def _version(base, timeout=3):

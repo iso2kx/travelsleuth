@@ -24,6 +24,8 @@ import hotels as H  # noqa: E402
 import settings as S  # noqa: E402
 import tripcom_value as TV  # noqa: E402
 from _common import InputError, check_dates, check_party, run_cli  # noqa: E402
+import hotel_providers  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 SOURCES = ("booking", "agoda", "google", "wego", "tripcom")
 _BROWSER_SOURCES = {"booking", "agoda", "tripcom"}
@@ -175,6 +177,17 @@ _FNS = {"google": _source_google, "wego": _source_wego, "agoda": _source_agoda,
         "booking": _source_booking, "tripcom": _source_tripcom}
 
 
+def _run_source(src, *args, **kw):
+    """Dispatch one source through the Provider contract; -> (row dicts, error or None).
+    An incomplete answer gives both: the hotels found, and the error."""
+    prov = hotel_providers.source_provider(src, _FNS[src])
+    try:
+        rows = prov.search(*args, **kw)
+    except ProviderError as e:
+        return [r.as_dict() for r in e.rows], e.message
+    return [r.as_dict() for r in rows], None
+
+
 def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, port=None, currency=None,
            adults=None, children=None, children_ages=None, rooms=None, pages=5, limit=30):
     check_dates(ci, co, hotel=True)
@@ -204,9 +217,9 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
     results = {}
     for src in srcs:
         try:
-            rows, err = _FNS[src](city, keyword, ci, co, poi, currency=currency, adults=adults,
-                                  children=children, children_ages=children_ages, rooms=rooms, km=km,
-                                  limit=limit, port=port, pages=pages)
+            rows, err = _run_source(src, city, keyword, ci, co, poi, currency=currency, adults=adults,
+                                    children=children, children_ages=children_ages, rooms=rooms, km=km,
+                                    limit=limit, port=port, pages=pages)
         except Exception as e:
             rows, err = [], f"{type(e).__name__}: {e}"
         results[src] = {"ok": err is None, "error": err, "count": len(rows), "rows": rows[:top]}

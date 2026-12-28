@@ -34,6 +34,7 @@ from settings import cur as _cur  # noqa: E402
 from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
                      check_dates, run_cli, _BASE_GAP_S)
 fix_path()
+from provider_api import ProviderError  # noqa: E402
 
 BASE = "https://www.google.com/travel/flights"
 _CABIN = {"economy": 1, "premium": 2, "business": 3, "first": 4}
@@ -44,8 +45,11 @@ _HEADING = re.compile(r"Prices are currently\s*(?:<[^>]+>\s*)*(low|typical|high)
 _DS1 = re.compile(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", re.S)
 
 
-class PageError(RuntimeError):
+class PageError(ProviderError):
     """The page loaded but did not carry readable results (markup drift / block)."""
+
+    def __init__(self, message, *, retryable=True, source="google_page"):
+        super().__init__(source, message, retryable=retryable)
 
 
 class BotCheck(PageError):

@@ -39,11 +39,11 @@ import json
 import os
 import re
 import sys
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
                      parse_amount as _num, run_cli)
+import transport  # noqa: E402
 
 UA = {"User-Agent": "travelsleuth/1.0"}
 CELL_W, PHOTO_H, TEXT_H, COLS = 420, 280, 92, 4
@@ -150,9 +150,10 @@ def add_hotelist(rows, city):
 
 def _fetch_image(url):
     from PIL import Image
-    req = urllib.request.Request(url, headers={**UA, "User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return Image.open(io.BytesIO(resp.read())).convert("RGB")
+    raw = transport.request_bytes(url, source="hotel_image",
+                                  policy=transport.HttpPolicy(retries=0, timeout=30, min_gap=0,
+                                                              headers={**UA, "User-Agent": "Mozilla/5.0"}))
+    return Image.open(io.BytesIO(raw)).convert("RGB")
 
 
 def _fit(img, w, h):

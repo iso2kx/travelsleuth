@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 import hotel_verify as hv  # noqa: E402
 from _common import InputError, check_dates, parse_amount, run_cli  # noqa: E402
 from settings import user_path  # noqa: E402
+import transport  # noqa: E402
 
 PORT = None  # set in main(): --port, else browser.py
 OUT = os.environ.get("FTP_PHOTO_DIR") or user_path("cache", "hotelimgs")
@@ -261,8 +262,11 @@ def photo_grid(hid, bases):
     for i, b in enumerate(bases[:MAXIMG]):
         f = os.path.join(OUT, f"{hid}_{i}.jpg")
         try:
-            req = urllib.request.Request(b + "_R_600_400_R5_D.jpg", headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.trip.com/"})
-            open(f, "wb").write(urllib.request.urlopen(req, timeout=15).read()); files.append(f)
+            raw = transport.request_bytes(
+                b + "_R_600_400_R5_D.jpg", source="tripcom_image",
+                policy=transport.HttpPolicy(retries=0, timeout=15, min_gap=0, headers={
+                    "User-Agent": "Mozilla/5.0", "Referer": "https://www.trip.com/"}))
+            open(f, "wb").write(raw); files.append(f)
         except Exception:
             pass
     n = len(files)

@@ -704,12 +704,9 @@ def test_google_hotels_retries_and_never_caches_nothing():
     import hotel_fares as G
     calls = []
 
-    class Page:
-        text = "<html></html>"
-
     def empty(*a):
         calls.append(1)
-        return Page()
+        return "<html></html>"  # fetch() returns the page HTML
     with patched(G, fetch=empty, backoff=lambda *a: None, throttle=lambda *a, **k: None) if hasattr(G, "backoff") else \
             patched(_common, backoff=lambda *a: None):
         for _ in range(2):
@@ -970,13 +967,12 @@ def test_google_hotels_adults_encoded():
     raises(_common.InputError, G.build_ts, "Lisbon", IN, OUT, "EUR", children_ages=(18,))
     calls = []
 
-    class Page:
-        text = ("<div class='uaTTDe'><h2 class='BgYkof'>Hotel A</h2><a href='/travel/x'></a>"
-                "<b>€100 €300 total 3 nights</b></div>")
+    page = ("<div class='uaTTDe'><h2 class='BgYkof'>Hotel A</h2><a href='/travel/x'></a>"
+            "<b>€100 €300 total 3 nights</b></div>")
 
     def fetch(params, location):
         calls.append(params["ts"])
-        return Page()
+        return page
     _common.cache_clear()
     with patched(G, fetch=fetch, throttle=lambda *a, **k: None, backoff=lambda *a, **k: None):
         a = G.run("AdultTestCity", IN, OUT, currency="EUR", adults=1, tries=1, cache_ttl=3600)
@@ -1100,23 +1096,23 @@ def test_extra_json_outputs():
 
 
 def test_adaptive_throttle():
-    from _common import _BASE_GAP_S, _gap, _last_hit
-    old_gap, old_last = _gap[0], _last_hit[0]
-    try:
-        _gap[0], _last_hit[0] = _BASE_GAP_S, float("-inf")
-        _common.pace_fault()
-        g1 = _gap[0]
-        assert g1 > _BASE_GAP_S, (g1, _BASE_GAP_S)
-        _common.pace_fault()
-        assert _gap[0] > g1
-        for _ in range(400):
-            _common.pace_ok()
-        assert _gap[0] == _BASE_GAP_S, _gap[0]
-        # an explicit min_gap still wins over the adaptive gap
-        assert _common.throttle.__defaults__ == (None,)
-        _common.throttle(0)
-    finally:
-        _gap[0], _last_hit[0] = old_gap, old_last
+    from _common import _BASE_GAP_S, pacer
+    p = pacer("test_bucket")
+    p.gap, p.last = _BASE_GAP_S, float("-inf")
+    p.fault()
+    g1 = p.gap
+    assert g1 > _BASE_GAP_S, (g1, _BASE_GAP_S)
+    p.fault()
+    assert p.gap > g1
+    for _ in range(400):
+        p.ok()
+    assert p.gap == _BASE_GAP_S, p.gap
+    # an explicit min_gap still wins over the adaptive gap
+    assert _common.throttle.__defaults__ == (None, None)
+    _common.throttle(0, name="test_bucket")
+    # separate buckets do not share their gap
+    other = pacer("test_bucket_2")
+    assert other.gap == _BASE_GAP_S
 
 
 def test_tripcom_area_global_fallback():

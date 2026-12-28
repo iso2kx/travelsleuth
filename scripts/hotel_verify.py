@@ -32,6 +32,7 @@ import json, urllib.request, socket, base64, os, struct, time, urllib.parse, re,
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
                      normalize_currency, parse_amount, run_cli)
+import transport  # noqa: E402
 
 # "8-Bed Female Room" is a dorm; "2-Bedroom Apartment" and "3-Bed Apartment" are not
 DORM = re.compile(r"bed in|dormitory|\bdorm\b|\bbunk\b|mixed dorm|capsule|\bpod\b|"
@@ -191,7 +192,9 @@ def _per_hotel(items, fn, port, workers=3):
 
         def get_cdp():
             if "cdp" not in box:
-                box["tab"], box["s"], box["cdp"] = _attach(port, fresh=True)
+                from browser_session import BrowserSession
+                box["sess"] = BrowserSession(port, fresh=True)
+                box["cdp"] = box["sess"].cdp
             return box["cdp"]
         try:
             for it in chunk:
@@ -202,9 +205,8 @@ def _per_hotel(items, fn, port, workers=3):
                     _dbg(f"{getattr(fn, '__name__', 'per-hotel step')} failed for {who!r}: "
                          f"{type(e).__name__}: {e}")
         finally:
-            if box.get("s"):
-                box["s"].close()
-                _close_tab(box["tab"]["id"], port)
+            if box.get("sess"):
+                box["sess"].close()
     n = max(1, min(workers, len(items)))
     chunks = [items[i::n] for i in range(n)]
     if n == 1:
@@ -493,12 +495,14 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
     except (KeyError, TypeError) as e:
         return [], f"GraphQL template shape changed, cannot re-template: {e}"
 
-    s = tab = None
+    sess = None
     own_tab = cdp is None       # a caller that already has an agoda.com tab open passes its cdp in
     try:
         if own_tab:
-            tab, s, cdp = _attach(port, fresh)
-            cdp("Page.navigate", {"url": "https://www.agoda.com/"})
+            from browser_session import BrowserSession
+            sess = BrowserSession(port, fresh=fresh)
+            cdp = sess.cdp
+            sess.navigate("https://www.agoda.com/")
             _wait_origin_ready(cdp, "agoda.com", 9)     # was a blind sleep(9)
         js = ("(async()=>{try{const r=await fetch('/graphql/search',{method:'POST',"
               "headers:" + json.dumps(_agoda_headers()) + ","
@@ -512,10 +516,8 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
     except Exception as e:
         return [], f"CDP/GraphQL call failed: {e}"
     finally:
-        if own_tab and s:
-            s.close()
-            if tab:
-                _close_tab(tab["id"], port)
+        if own_tab and sess:
+            sess.close()
 
     if not raw:
         return [], "empty GraphQL response"
@@ -1056,13 +1058,14 @@ def _tripcom_rows(hotels, nights, currency):
 def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, nights,
                     port, private_only=False, min_score=None, max_pages=8, max_km=None, fresh=False):
     """Drive trip.com list page in the CDP tab; returns (rows, err, url). Never raises."""
-    s = tab = None
+    sess = None
     url = ""
     try:
-        tab, s, cdp = _attach(port, fresh)
-        cdp("Page.enable", {})
-        cdp("Page.addScriptToEvaluateOnNewDocument", {"source": _TRIPCOM_HOOK})
-        cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/?locale={_locale()}&curr={currency}"})
+        from browser_session import BrowserSession
+        sess = BrowserSession(port, fresh=fresh)
+        cdp = sess.cdp
+        sess.on_new_document(_TRIPCOM_HOOK)
+        sess.navigate(f"https://www.trip.com/hotels/?locale={_locale()}&curr={currency}")
         _wait_origin_ready(cdp, "trip.com", 7)          # was a blind sleep(7)
         cid, centre = _tripcom_city_id(city, cdp)
         if not cid:
@@ -1164,10 +1167,8 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
     except Exception as e:
         return [], f"{type(e).__name__}: {e}", url
     finally:
-        if s:
-            s.close()
-            if tab:
-                _close_tab(tab["id"], port)
+        if sess:
+            sess.close()
 
 
 _AGODA_CITY_CACHE = {}
@@ -1187,11 +1188,13 @@ def _agoda_city_id(city, port, cdp=None, fresh=False):
         return _AGODA_CITY_CACHE[ck]
 
     own_tab = cdp is None
-    s = tab = None
+    sess = None
     try:
         if own_tab:
-            tab, s, cdp = _attach(port, fresh)
-            cdp("Page.navigate", {"url": "https://www.agoda.com/"})
+            from browser_session import BrowserSession
+            sess = BrowserSession(port, fresh=fresh)
+            cdp = sess.cdp
+            sess.navigate("https://www.agoda.com/")
             _wait_origin_ready(cdp, "agoda.com", 9)     # was a blind sleep(9)
         js = ("(async()=>{try{const r=await fetch('/api/cronos/search/GetUnifiedSuggestResult"
               "/3/1/1/0/en-us/?searchText=" + urllib.parse.quote(city) + "&origin=" + _origin() + "',"
@@ -1205,10 +1208,8 @@ def _agoda_city_id(city, port, cdp=None, fresh=False):
     except Exception:
         cid = None
     finally:
-        if own_tab and s:
-            s.close()
-            if tab:
-                _close_tab(tab["id"], port)
+        if own_tab and sess:
+            sess.close()
     _AGODA_CITY_CACHE[ck] = cid
     return cid
 
@@ -1327,8 +1328,10 @@ _UA = "travelsleuth/1.0 (hotel_verify landmark distance)"
 
 
 def _http_json(url, timeout=12):
-    req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    return json.load(urllib.request.urlopen(req, timeout=timeout))
+    return transport.request_json(
+        url, source="osm",
+        # no second try: the caller has a straight-line estimate to fall back on
+        policy=transport.HttpPolicy(retries=0, timeout=timeout, headers={"User-Agent": _UA}))
 
 
 def _geocode(query):
@@ -1648,10 +1651,12 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
         # with its own blind 9 s home-page wait)
         cid = _AGODA_CITY_CACHE.get(city.strip().lower())
         graw = gerr = None
-        a_tab = a_s = None
+        a_sess = None
         try:
-            a_tab, a_s, a_cdp = _attach(port, fresh)
-            a_cdp("Page.navigate", {"url": "https://www.agoda.com/"})
+            from browser_session import BrowserSession
+            a_sess = BrowserSession(port, fresh=fresh)
+            a_cdp = a_sess.cdp
+            a_sess.navigate("https://www.agoda.com/")
             _wait_origin_ready(a_cdp, "agoda.com", 9)
             cid = cid or _agoda_city_id(city, port, a_cdp)
             if cid:
@@ -1663,10 +1668,8 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
         except Exception as e:
             gerr = f"{type(e).__name__}: {e}"
         finally:
-            if a_s:
-                a_s.close()
-            if a_tab:
-                _close_tab(a_tab["id"], port)
+            if a_sess:
+                a_sess.close()
         if not cid:
             if gerr:        # the agoda.com tab itself failed (attach/navigate): report that error
                 return [], f"Agoda failed before the city-id lookup: {gerr}", ""
@@ -1678,7 +1681,9 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
             return gr, None, f"https://www.agoda.com/graphql/search [citySearch cityId={cid}]"
         _dbg(f"agoda graphql fell back to DOM: {gerr}")
     url = spec["url"](city, checkin, checkout, currency, adults, rooms, children, nflt, **kw)
-    tab, s, cdp = _attach(port, fresh)
+    from browser_session import BrowserSession
+    sess = BrowserSession(port, fresh=fresh)
+    cdp = sess.cdp
     rows, err = [], None
     try:
         cdp("Page.navigate", {"url": url})
@@ -1744,9 +1749,7 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
     except Exception as e:                      # one dead merchant must not kill the run
         err = f"{type(e).__name__}: {e}"
     finally:
-        s.close()
-        if not keep_tab:
-            _close_tab(tab["id"], port)
+        sess.close(keep_tab=keep_tab)
     if err and gerr:                            # Agoda: the DOM fallback failed too; keep both reasons
         err = f"{err} (GraphQL first: {gerr})"
     return rows, err, url

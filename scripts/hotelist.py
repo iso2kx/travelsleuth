@@ -10,10 +10,12 @@ ballparks; its booking_links are undated affiliate searches (don't hand them to 
 search results include neighbouring cities (a search for one city can return the next city over); by default
 rows whose city != the requested city are dropped. --all keeps them.
 """
-import argparse, json, os, sys, urllib.request
+import argparse, json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import fold, run_cli  # noqa: E402
+import transport  # noqa: E402
+from provider_api import ProviderError  # noqa: E402
 
 URL = "https://hotelist.com/mcp"
 
@@ -21,12 +23,17 @@ URL = "https://hotelist.com/mcp"
 def call(tool, args):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": tool, "arguments": args}}).encode()
-    req = urllib.request.Request(URL, body, {"Content-Type": "application/json",
-                                             "Accept": "application/json, text/event-stream",
-                                             # Cloudflare 403s the default "Python-urllib/x" UA; curl + named UAs pass
-                                             "User-Agent": "travelsleuth-hotelist/1.0"})
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream",
+               # Cloudflare 403s the default "Python-urllib/x" UA; curl + named UAs pass
+               "User-Agent": "travelsleuth-hotelist/1.0"}
     try:
-        d = json.load(urllib.request.urlopen(req, timeout=40))
+        d = transport.request_json(
+            URL, method="POST", data=body, source="hotelist",
+            # no second try: Hotelist allows 50 lookups a day
+            policy=transport.HttpPolicy(retries=0, timeout=40, headers=headers, min_gap=0))
+    except ProviderError as e:
+        raise RuntimeError(f"hotelist unreachable ({e})") from None
     except ValueError:
         raise RuntimeError("hotelist did not answer with JSON") from None
     if "error" in d or "result" not in d:

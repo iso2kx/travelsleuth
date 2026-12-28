@@ -15,8 +15,11 @@ import io
 import json
 import os
 import sys
-import urllib.request
 from datetime import date
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import transport  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 URL = ("https://raw.githubusercontent.com/opentraveldata/opentraveldata/"
@@ -63,8 +66,9 @@ def main(argv=None):
             data = f.read()
     else:
         print("fetching OpenTravelData ...", file=sys.stderr)
-        with urllib.request.urlopen(URL, timeout=60) as r:
-            data = r.read().decode("utf-8", "replace")
+        data = transport.request_text(
+            URL, source="opentraveldata", cache_key=("opentraveldata_csv",),
+            policy=transport.HttpPolicy(retries=2, timeout=60, cache_ttl=12 * 3600))
     mapping = build(data)
     mapping.update({k.upper(): v for k, v in _fixups().items()})
     with open(a.output, "w", encoding="utf-8") as f:

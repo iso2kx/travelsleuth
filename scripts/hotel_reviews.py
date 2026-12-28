@@ -51,11 +51,11 @@ import os
 import re
 import sys
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import fold as _fold, run_cli  # noqa: E402
 from settings import user_path  # noqa: E402
+import transport  # noqa: E402
 
 UA = {"User-Agent": "travelsleuth/1.0", "content-type": "application/json", "accept": "application/json"}
 TRIP = "https://www.trip.com/restapi/soa2"
@@ -327,19 +327,12 @@ def dealbreakers(reviews, older=None):
 
 # ---------------------------------------------------------------- Trip.com
 
-_trip_last = [0.0]
-
 
 def _trip_post(path, body, timeout=20):
-    wait = TRIP_GAP - (time.time() - _trip_last[0])
-    if wait > 0:
-        time.sleep(wait)
-    req = urllib.request.Request(f"{TRIP}/{path}", data=json.dumps(body).encode(), headers=UA, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    finally:
-        _trip_last[0] = time.time()
+    return transport.request_json(
+        f"{TRIP}/{path}", method="POST", data=json.dumps(body).encode(),
+        source="tripcom",
+        policy=transport.HttpPolicy(retries=1, timeout=timeout, headers=UA, min_gap=TRIP_GAP))
 
 
 _HEAD = {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-US", "region": "US",

@@ -101,3 +101,67 @@ def kiwi(dep, arr, date, ret, o):
 
 
 PROVIDERS = {"google": google, "skiplagged": skiplagged, "wego": wego, "kiwi": kiwi}
+
+
+# ---- typed provider contract -------------------------------------------------
+# `PROVIDERS` (above) is the historical name -> function map the CLI used. The
+# classes below are the contract layer: same adapters, but with declared
+# capabilities and typed errors, so a source that is down can never be mistaken
+# for a source that answered with no flights.
+
+from _common import InputError  # noqa: E402
+from provider_api import Provider, ProviderError  # noqa: E402
+
+
+class _FlightProvider(Provider):
+    """Adapter behind `Provider.search()`. Subclasses set `name` and `_fn`."""
+
+    capabilities = frozenset({"flights"})
+    _fn = None
+
+    def search(self, dep, arr, date, ret=None, o=None):
+        o = o if o is not None else {}
+        try:
+            return self._fn(dep, arr, date, ret, o)
+        except (ProviderError, InputError, ImportError):
+            raise  # typed already, or not the source's fault (wrong input, a package to install)
+        except FileNotFoundError as e:  # e.g. missing browser/CDP for a page path
+            raise ProviderError(self.name, str(e), retryable=False) from e
+        except Exception as e:
+            raise ProviderError(self.name, f"{type(e).__name__}: {e}", retryable=True) from e
+
+
+class GoogleProvider(_FlightProvider):
+    name = "google"
+    capabilities = frozenset({"flights", "one_way", "return", "multicity", "page_transport"})
+    _fn = staticmethod(google)
+
+
+class SkiplaggedProvider(_FlightProvider):
+    name = "skiplagged"
+    capabilities = frozenset({"flights", "one_way", "return", "agencies"})
+    _fn = staticmethod(skiplagged)
+
+
+class WegoProvider(_FlightProvider):
+    name = "wego"
+    capabilities = frozenset({"flights", "one_way", "return", "ota_sellers"})
+    _fn = staticmethod(wego)
+
+
+class KiwiProvider(_FlightProvider):
+    name = "kiwi"
+    capabilities = frozenset({"flights", "one_way", "return", "agencies", "self_transfer"})
+    _fn = staticmethod(kiwi)
+
+
+REGISTRY = {"google": GoogleProvider(), "skiplagged": SkiplaggedProvider(),
+            "wego": WegoProvider(), "kiwi": KiwiProvider()}
+
+
+def get_provider(name):
+    """Return the Provider instance for `name`, or raise a typed error."""
+    try:
+        return REGISTRY[name]
+    except KeyError:
+        raise ProviderError(name, "unknown source", retryable=False) from None
