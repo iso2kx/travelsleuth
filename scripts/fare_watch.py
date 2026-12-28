@@ -43,7 +43,8 @@ def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None
     currency = _cur(currency)
     try:
         rows = fares(dep, arr, date, ret=ret, currency=currency, stops=stops,
-                     max_hours=max_hours, cache_ttl=0, adults=adults, children=children, cabin=cabin)
+                     max_hours=max_hours, cache_ttl=0, adults=adults, children=children, cabin=cabin,
+                     page_cheapest_only=True)
     except InputError:
         raise  # a typo is not a fault to retry on every tick
     except SearchBackendError as e:

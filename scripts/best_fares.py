@@ -66,7 +66,7 @@ def _google(dep, arr, date, ret, o):
                     "to": ob.get("arrival_code"), "airline": ob["airlines"],
                     "self_transfer": bool(ob.get("self_transfer") or (rb or {}).get("self_transfer")),
                     "book_url": r.get("flight_url") or r["book_url"], "page": r.get("source") == "page",
-                    "direct": True})
+                    "page_note": r.get("page_note"), "direct": True})
     return out
 
 
@@ -237,8 +237,14 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                 note = "ok"
                 if name == "google" and any(r.get("page") for r in results[name]):
                     note = "partial: Google RPC faulted, read its thin results page"
+                    if results[name][0].get("page_note"):
+                        note += "; " + results[name][0]["page_note"]
                 if name == "wego" and o.get("_wego_partial"):
                     note = "wego partial: stopped before Wego finished (budget or results stable), cheaper sellers may be missing"
+                hidden = sum(not r.get("direct") for r in results[name]) if name == "wego" and direct_only else 0
+                if hidden:
+                    note = ("" if note == "ok" else note + "; ") + \
+                        f"{hidden} travel-agency fares hidden (--agencies shows them)"
                 status[name] = {"ok": True, "rows": len(results[name]), "note": note,
                                 "secs": secs}
             except SearchBackendError as e:

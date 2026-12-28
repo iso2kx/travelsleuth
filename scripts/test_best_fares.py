@@ -175,6 +175,18 @@ def test_google_fault_still_answers():
     assert r["rows"][0]["best"] == 285.0 and r["rows"][0]["google"] is None
 
 
+def test_hidden_agency_fares_and_page_note():
+    fake_sources([], [], [row(["BA112"], 285.0, seller="kiwi.com"), row(["BA114"], 290.0, seller="kiwi.com")])
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", direct_only=True)
+    assert r["rows"] == [] and "2 travel-agency fares hidden" in r["sources"]["wego"]["note"], r["sources"]
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", direct_only=False)
+    assert "hidden" not in r["sources"]["wego"]["note"] and len(r["rows"]) == 2
+    fake_sources([row(["BA112"], 290.0, page=True, page_note="1 could not be read")], [], [])
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")
+    note = r["sources"]["google"]["note"]
+    assert note.startswith("partial") and "1 could not be read" in note, note
+
+
 def test_flight_key():
     assert flight_key("TR 0608") == "TR608" and flight_key("tr608") == "TR608" and flight_key("5J818") == "5J818"
 
@@ -234,6 +246,7 @@ def test_return_flex_kiwi_nights():
 
 def main():
     for t in (test_kiwi_and_return_pointer, test_merge, test_filters, test_round_trip_keys, test_sellers, test_google_fault_still_answers,
+              test_hidden_agency_fares_and_page_note,
               test_flight_key, test_watch_rules, test_airline_names, test_return_flex_kiwi_nights):
         t()
         print("ok", t.__name__)

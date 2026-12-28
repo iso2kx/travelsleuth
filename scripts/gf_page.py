@@ -4,9 +4,9 @@
 A second, independent transport next to fli's GetShoppingResults RPC:
   * price_insight(): Google's "Prices are currently low/typical/high" verdict,
     typical range, lowest price and ~60-day price history (data[5] of ds:1).
-  * read_page(): one-way itineraries parsed with fli's own row parser - used by
-    flight_prices.fares() as an AUTOMATIC FALLBACK when the RPC keeps answering
-    with the HTTP-200 gRPC fault envelope.
+  * search_page(): one-way and return itineraries parsed with fli's own row parser -
+    used by flight_prices.fares() as an AUTOMATIC FALLBACK when the RPC keeps
+    answering with the HTTP-200 gRPC fault envelope.
 
 Why it exists (verified 2026-11-05): during a ~30 min Google incident the RPC
 returned gRPC 13 on EVERY route while this page served 139 rows on a long-haul route, all
@@ -22,6 +22,7 @@ import base64
 import json
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
 from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
-                     check_dates, run_cli)
+                     check_dates, run_cli, _BASE_GAP_S)
 fix_path()
 
 BASE = "https://www.google.com/travel/flights"
@@ -43,6 +44,14 @@ _DS1 = re.compile(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel
 
 class PageError(RuntimeError):
     """The page loaded but did not carry readable results (markup drift / block)."""
+
+
+class BotCheck(PageError):
+    """Google sent its "Verifying your request" page instead of results."""
+
+
+class Refused(PageError):
+    """Google refused the request (HTTP 403/429 or its "unusual traffic" page). Never retried."""
 
 
 # ---- tfs protobuf encoder (field numbers from viajante/tfs.py, MIT) ----------
@@ -123,17 +132,40 @@ def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
 
 
 # ---- fetch + parse -----------------------------------------------------------
-def _fetch(url):
+_BOT_CHECK = "Verifying your request"
+_session = [None]
+_session_lock = threading.Lock()
+
+
+def _http():
+    """One session (connection and cookies) kept from page to page, as in a browser. Google decides about
+    the bot check per session, and the decision sticks. Tests on 28 Dec 2026: with a new session for each
+    page, 6 of 48 pages got the check; one good session got 0 of 48; one checked session got 48 of 48.
+    So _fetch() keeps a good session and drops a checked one."""
     from curl_cffi import requests
-    throttle()
-    r = requests.get(url, impersonate="chrome", timeout=30)
+    with _session_lock:
+        if _session[0] is None:
+            _session[0] = requests.Session(impersonate="chrome")
+        return _session[0]
+
+
+def _fetch(url):
+    throttle(_BASE_GAP_S)  # not the adaptive gap: RPC faults widen that one, and this page is not the RPC
+    s = _http()
+    r = s.get(url, timeout=30)
+    if r.status_code in (403, 429) or "/sorry/" in str(r.url):
+        raise Refused(f"Google refused the request (HTTP {r.status_code}); wait before you search again")
     if r.status_code != 200:
         raise PageError(f"HTTP {r.status_code}")
+    if _BOT_CHECK in r.text:
+        with _session_lock:
+            if _session[0] is s:  # another thread may have replaced it already
+                _session[0] = None
     return r.text
 
 
 def _fetch_ds1(url, attempts=3):
-    """Fetch the page and return (html, ds:1 data), retrying transient empty/blocked pages."""
+    """Fetch the page and return (html, ds:1 data), retrying transient empty pages and bot checks."""
     last = None
     for i in range(max(1, attempts)):
         try:
@@ -142,17 +174,21 @@ def _fetch_ds1(url, attempts=3):
                 raise PageError("Google returned an ErrorResponse")
             data = _ds1(html)
             return html, data
+        except Refused:
+            raise
         except PageError as e:
             last = e
         except Exception as e:
             last = PageError(f"{type(e).__name__}: {e}")
         if i + 1 < attempts:
-            time.sleep((0.5, 1.5)[min(i, 1)])
+            time.sleep((2, 5)[min(i, 1)])
     raise last or PageError("no ds:1 data block")
 
 
 def _ds1(html):
     m = _DS1.search(html)
+    if not m and _BOT_CHECK in html:
+        raise BotCheck("Google showed its bot check")
     if not m:
         raise PageError("no ds:1 data block (markup drift, consent wall or block)")
     try:
@@ -204,59 +240,71 @@ def _rows(data):
 
 
 def read_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
-              cabin="economy", stops=None, selected=None):
-    """{'url','insight','flights':[FlightResult],'seen','bad'} - one GET, uncached."""
+              cabin="economy", stops=None, selected=None, attempts=3):
+    """{'url','insight','flights':[FlightResult],'seen','bad'} - one page, uncached."""
     currency = normalize_currency(currency)
     url = page_url(dep, arr, date, ret, currency=currency, adults=adults,
                    children=children, cabin=cabin, stops=stops, selected=selected)
-    html, data = _fetch_ds1(url)
+    html, data = _fetch_ds1(url, attempts)
     flights, seen, bad = _rows(data)
     return {"url": url, "insight": parse_insight(html, data, currency),
             "flights": flights, "seen": seen, "bad": bad}
 
 
+def _is_return(ob, rb, ret):
+    """Google can ignore the chosen outbound flight and list outbound flights again. Those are not return flights."""
+    return bool(rb.legs) and rb.legs[0].departure_datetime.date().isoformat() == ret \
+        and rb.legs[0].departure_airport != ob.legs[0].departure_airport
+
+
 def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
-                cabin="economy", stops=None, top_n=5):
+                cabin="economy", stops=None, max_hours=None, top_n=5, cheapest_only=False, stats=None):
     """Page transport for one-way or round-trip.
 
-    One-way returns FlightResult rows. Round-trip returns (outbound, return) pairs; each pair's
-    outbound copy carries the round-trip total so callers can read either leg's price.
+    One-way returns FlightResult rows. Round-trip returns (outbound, return) pairs. On the first page an
+    outbound's price is the cheapest total WITH it; on the page for a chosen outbound, a return flight's
+    price is the total for that exact pair. So the pair's price is always the return row's price.
+
+    Reads 1 page + 1 for each of the `top_n` cheapest outbound flights. `cheapest_only` stops as soon as no
+    later outbound can be cheaper (usually after 1). `stats` (a dict) receives outbounds / checked / failed.
+    Raises PageError when nothing could be proven; never returns a guess.
     """
     currency = normalize_currency(currency)
+    kw = dict(currency=currency, adults=adults, children=children, cabin=cabin, stops=stops)
     if ret is None:
-        return read_page(dep, arr, date, currency=currency, adults=adults, children=children,
-                         cabin=cabin, stops=stops)["flights"]
-    first = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
-                      cabin=cabin, stops=stops, selected=None)
-    # With no selected outbound the page may return the outbound board only; if it already
-    # carries pairs, just return them.
-    rows = first["flights"]
-    if not rows:
-        raise PageError("round-trip page returned no outbound rows")
-    rows.sort(key=lambda f: (f.price is None, f.price or 0))
-    cand = rows[:max(1, int(top_n))]
-    from concurrent.futures import ThreadPoolExecutor
+        return read_page(dep, arr, date, **kw)["flights"]
+    cap = _STOPS.get(stops)
 
-    def expand(ob):
+    def fits(f):
+        return (f.price is not None and bool(f.legs) and (cap is None or f.stops <= cap)
+                and (max_hours is None or f.duration <= max_hours * 60))
+
+    outs = sorted(filter(fits, read_page(dep, arr, date, ret, **kw)["flights"]), key=lambda f: f.price)
+    if not outs:
+        raise PageError("the results page lists no outbound flight that fits")
+    pairs, err, attempts, checked, failed = [], None, 3, 0, 0
+    todo = outs[:max(1, int(top_n))]
+    for i, ob in enumerate(todo):
+        if cheapest_only and pairs and min(rb.price for _, rb in pairs) <= ob.price:
+            break
         try:
-            part = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
-                             cabin=cabin, stops=stops, selected=ob)["flights"]
-        except Exception:
-            return []
-        out = []
-        for rb in part:
-            if rb.price is None:
-                continue
-            ob2 = ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency})
-            out.append((ob2, rb))
-        return out
-
-    combos = []
-    with ThreadPoolExecutor(max_workers=max(1, min(5, len(cand)))) as ex:
-        for part in ex.map(expand, cand):
-            combos.extend(part)
-    combos.sort(key=lambda pair: pair[1].price)
-    return combos
+            back = read_page(dep, arr, date, ret, selected=ob, attempts=attempts, **kw)["flights"]
+            if back and not any(_is_return(ob, rb, ret) for rb in back):
+                raise PageError("Google ignored the chosen outbound flight")
+        except Refused as e:  # Google said stop: the outbounds left over are not checked
+            err, failed = e, failed + len(todo) - i
+            break
+        except Exception as e:
+            err, failed, attempts = e, failed + 1, 1  # do not hammer a page that is blocking us
+            continue
+        checked += 1
+        pairs += [(ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency}), rb)
+                  for rb in back if fits(rb) and _is_return(ob, rb, ret)]
+    if stats is not None:
+        stats.update(outbounds=len(outs), checked=checked, failed=failed)
+    if not pairs:
+        raise err or PageError(f"no return flight fits the {checked} cheapest outbound flights checked")
+    return sorted(pairs, key=lambda p: p[1].price)
 
 
 def price_insight(dep, arr, date, ret=None, *, currency=None, cache_ttl=3600, **kw):

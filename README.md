@@ -443,7 +443,9 @@ hotels and no error; the tool prints a warning when the browser is headless. `tr
 - **Airline fares only means fewer results.** Kiwi.com and Skiplagged sell as agencies; add
   `--agencies` to see them.
 - **Google Flights has no public API.** The `fli` library reads an internal endpoint, and `flights`
-  must stay at version 0.9.0 (0.11 returns fewer results and cannot do multi-city).
+  must stay at version 0.9.0 (0.11 returns fewer results and cannot do multi-city). When that
+  endpoint fails, the tool reads Google's public results page, which lists fewer flights. For a
+  return trip, it then checks only the five cheapest outbound flights, and the output says so.
 - **Wego totals with children are estimates;** Google prices children exactly.
 - **A full flight search takes about 40 seconds** because Wego collects prices from many sellers.
   `--wego-budget 20` uses prices within 20 seconds (in a test it missed fares up to 11 cheaper).

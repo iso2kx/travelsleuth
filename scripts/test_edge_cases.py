@@ -1129,6 +1129,149 @@ def test_gf_page_round_trip_token():
     assert sum(1 for f, _, _ in one if f == 3) == 1 and [v for f, v, _ in one if f == 19] == [2]
 
 
+def _flight(code, num, dep, arr, day, price, stops=0):
+    from datetime import datetime
+    from fli.models import Airline, Airport, FlightLeg, FlightResult
+    t = datetime.fromisoformat(day + "T08:00:00")
+    leg = FlightLeg(airline=getattr(Airline, code), flight_number=num, departure_airport=getattr(Airport, dep),
+                    arrival_airport=getattr(Airport, arr), departure_datetime=t,
+                    arrival_datetime=t + timedelta(hours=5), duration=300)
+    return FlightResult(legs=[leg], price=price, duration=300, stops=stops)
+
+
+def _rt_fares(outs=None, backs=None, rpc=None, **kw):
+    """fares() for a return trip. `rpc`: pairs from the main endpoint; None = it faults and the page is read.
+    `backs`: outbound flight number -> its return page (rows or an exception). Returns (rows or error, asked)."""
+    import flight_prices as F
+    import gf_page as GP
+    asked = []
+
+    class Rpc:
+        def search(self, *a, **k):
+            if rpc is None:
+                raise _common.SearchBackendError(13, 94)
+            return rpc
+
+    def page(dep, arr, day, ret=None, *, selected=None, **k):
+        if selected is None:
+            return {"flights": list(outs)}
+        num = selected.legs[0].flight_number
+        asked.append(num)
+        if isinstance(backs[num], Exception):
+            raise backs[num]
+        return {"flights": list(backs[num])}
+    with patched(F, SearchFlights=Rpc, backoff=lambda *a, **k: 0, throttle=lambda *a, **k: None), \
+            patched(GP, read_page=page):
+        try:
+            return F.fares("JFK", "LAS", IN, ret=OUT, currency="USD", cache_ttl=0, **kw), asked
+        except _common.SearchBackendError as e:
+            return e, asked
+
+
+def _pairs(rows):
+    assert not isinstance(rows, Exception), rows
+    return [(r["outbound"]["flight_numbers"][0], r["return"]["flight_numbers"][0], r["price"]) for r in rows]
+
+
+def test_return_price_belongs_to_the_pair():
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    cheap, dear, unknown = (_flight("B6", n, "LAS", "JFK", OUT, p) for n, p in (("348", 257.0), ("448", 572.0), ("9", None)))
+    want = [("B6411", "B6348", 257.0), ("B6411", "B6448", 572.0)]
+    rows, _ = _rt_fares(rpc=[(ob, dear), (ob, cheap), (ob, unknown)])  # no price for a pair: never the outbound's
+    assert _pairs(rows) == want and rows[0]["source"] == "rpc" and "page_note" not in rows[0], rows
+    rows, _ = _rt_fares([ob], {"411": [dear, cheap, unknown]})
+    assert _pairs(rows) == want and rows[0]["source"] == "page" and "1 of 1" in rows[0]["page_note"], rows
+
+
+def test_return_page_filters():
+    outs = [_flight("AA", "28", "JFK", "LAS", IN, 200.0, stops=1), _flight("B6", "411", "JFK", "LAS", IN, 257.0)]
+    backs = {"411": [_flight("B6", "348", "LAS", "JFK", OUT, 257.0), _flight("B6", "2", "LAS", "JFK", OUT, 240.0, stops=1)],
+             "28": [_flight("AA", "556", "LAS", "JFK", OUT, 200.0)]}
+    rows, asked = _rt_fares(outs, backs, stops="nonstop")
+    assert _pairs(rows) == [("B6411", "B6348", 257.0)] and asked == ["411"], (rows, asked)
+    rows, _ = _rt_fares(outs, backs, max_hours=10)
+    assert len(_pairs(rows)) == 3
+    for kw in ({"max_hours": 9}, {"max_hours": 4}):  # nothing fits on a thin page: unknown, not "no flights"
+        assert isinstance(_rt_fares(outs, backs, **kw)[0], _common.SearchBackendError)
+
+
+def test_return_page_never_guesses():
+    import gf_page as GP
+    outs = [_flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "28", "JFK", "LAS", IN, 260.0)]
+    good = [_flight("AA", "556", "LAS", "JFK", OUT, 352.0)]
+    rows, _ = _rt_fares(outs, {"411": GP.BotCheck("bot check"), "28": good})
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)] and "1 could not be read" in rows[0]["page_note"], rows
+    rows, _ = _rt_fares(outs, {"411": outs, "28": good})  # Google ignored the choice and listed outbounds again
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)], rows
+    for o, b in (([], {}), (outs, {"411": outs, "28": outs}), (outs, {"411": [], "28": []})):
+        assert isinstance(_rt_fares(o, b)[0], _common.SearchBackendError)
+    e, asked = _rt_fares(outs, {"411": GP.Refused("refused"), "28": good})
+    assert isinstance(e, _common.SearchBackendError) and "refused" in str(e) and asked == ["411"], (e, asked)
+
+
+def test_cheapest_only_reads_fewer_pages():
+    import fare_watch as W
+    import flight_prices as F
+    outs = [_flight("B6", str(n), "JFK", "LAS", IN, 250.0 + n) for n in range(1, 8)]
+    backs = {str(n): [_flight("AA", str(n), "LAS", "JFK", OUT, 250.0 + n)] for n in range(1, 8)}
+    rows, asked = _rt_fares(outs, backs)
+    assert len(rows) == 5 and len(asked) == 5 and "5 of 7" in rows[0]["page_note"]
+    rows, asked = _rt_fares(outs, backs, page_cheapest_only=True)
+    assert rows[0]["price"] == 251.0 and asked == ["1"], asked
+    backs["1"] = [_flight("AA", "1", "LAS", "JFK", OUT, 400.0)]  # the cheapest outbound has no cheap return left
+    rows, asked = _rt_fares(outs, backs, page_cheapest_only=True)
+    assert rows[0]["price"] == 252.0 and asked == ["1", "2"], asked
+    with patched(W, fares=lambda *a, **k: rows if k["page_cheapest_only"] else None):
+        assert W.check("JFK", "LAS", IN, OUT)["status"] == "partial"  # a thin list must not look complete
+    seen = []
+    with patched(F, fares=lambda *a, **k: seen.append(k["page_cheapest_only"]) or rows):
+        F.fares_flex("JFK", "LAS", IN, flex=1, ret=OUT)
+    assert seen == [True] * 3
+
+
+def test_page_session_and_bot_check():
+    import curl_cffi.requests as R
+    import gf_page as GP
+    good = "AF_initDataCallback({key: 'ds:1', hash: '1', data:[1], sideChannel: {}});"
+    check = "<title>Verifying...</title> Verifying your request... Please wait while we verify your session."
+    made, naps = [], []
+
+    class Clock:
+        sleep = staticmethod(naps.append)
+
+    def web(*answers):
+        answers = list(answers)
+
+        class Session:
+            def __init__(self, **k):
+                made.append(self)
+
+            def get(self, url, **k):
+                code, text, where = answers.pop(0)
+                return type("Reply", (), {"status_code": code, "text": text, "url": where})
+        Session.left = answers
+        return Session
+    ok, bot = (200, good, "u"), (200, check, "u")
+    with patched(GP, _session=[None], time=Clock, throttle=lambda *a: None):
+        with patched(R, Session=web(ok, bot, ok, bot, bot, bot)):
+            assert GP._fetch_ds1("u")[1] == [1] and GP._fetch_ds1("u")[1] == [1]
+            assert len(made) == 2 and naps == [2]  # a good session is kept; a checked one is replaced after a pause
+            raises(GP.BotCheck, GP._fetch_ds1, "u")  # gives up after 3 tries
+    for refused in ((429, "", "u"), (200, "x", "https://www.google.com/sorry/index")):
+        S = web(refused, ok)
+        with patched(GP, _session=[None], time=Clock, throttle=lambda *a: None), patched(R, Session=S):
+            raises(GP.Refused, GP._fetch_ds1, "u")
+            assert len(S.left) == 1  # Google said no: not asked again
+
+
+def test_tfs_names_the_chosen_outbound():
+    import base64
+    import gf_page as GP
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    plain, chosen = (base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LAS", IN, OUT, selected=s) + "==") for s in (None, ob))
+    assert b"411" in chosen and b"411" not in plain
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
