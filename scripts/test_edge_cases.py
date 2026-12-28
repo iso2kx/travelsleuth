@@ -1495,6 +1495,42 @@ def test_empty_answers_are_not_trusted():
     assert len(got) == 1 and stats["failed"] == 1, (got, stats)
 
 
+def test_slow_answer_is_read_when_the_list_is_complete():
+    """Google can send the whole list in 3 s and close the connection after 45 s (28 Dec 2026)."""
+    import browser as B
+    import gf_browser as GB
+    import gf_page as GP
+    import hotel_verify as V
+
+    def run(*states):  # (requests, still open, text, ms since the last part); the last one stays
+        now, left, cur = [0.0], list(states), [None]
+
+        def ev(cdp, js):
+            if js == GB._TEXTS:
+                return json.dumps([cur[0][2]] if cur[0][2] else [])
+            cur[0] = left.pop(0) if len(left) > 1 else left[0]
+            n, still_open, text, quiet = cur[0]
+            return json.dumps(["https://www.google.com/travel/flights", "t", n, still_open, len(text), quiet])
+        clock = type("Clock", (), {"time": staticmethod(lambda: now[0]),
+                                   "sleep": staticmethod(lambda s: now.__setitem__(0, now[0] + s))})
+        sock = type("Sock", (), {"close": lambda self: None})()
+        with patched(B, port=lambda **k: 5), patched(GB, flights_of=lambda texts: [t for t in texts if "F" in t]), \
+                patched(V, _attach=lambda *a, **k: ({"id": "1"}, sock, lambda *a: {}), _close_tab=lambda *a: None, _ev=ev, time=clock):
+            return GB._load("u", 30), now[0]
+    texts, took = run((1, 1, "F", 100), (1, 1, "F", 9000))
+    assert texts == ["F"] and took < 2, (texts, took)  # complete, but never closed
+    assert run((1, 1, "F", 100), (1, 1, "FF", 100), (1, 0, "FFF", 0))[0] == ["FFF"]  # parts still come: wait
+    assert run((1, 1, "x", 9000), (1, 1, "x", 9500), (1, 0, "xF", 0))[0] == ["xF"]  # quiet, but no flights yet: wait
+    assert run((1, 1, "F", 100))[0] == ["F"]  # time is up: use the flights that came
+    assert run((1, 0, "x", 0))[0] == ["x"]  # finished without flights: read() decides
+    for state, want in (((0, 0, "", 0), "made no search"), ((1, 1, "", 9000), "did not finish"), ((1, 1, "x", 9000), "did not finish")):
+        try:
+            run(state)
+            raise AssertionError("an unfinished answer must not read as 'no flights'")
+        except GP.PageError as e:
+            assert want in str(e), e
+
+
 def test_only_our_own_browser_is_closed():
     import browser as B
     v = {"Browser": "x"}

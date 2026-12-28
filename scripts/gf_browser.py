@@ -29,19 +29,41 @@ _START = re.compile(r'\[\s*\[\s*"wrb\.fr"')
 _HOOK = r"""
 (() => {
   if (window.__ts) return;
-  const box = window.__ts = {open: 0, texts: []}, real = window.fetch;
+  const box = window.__ts = {reqs: []}, real = window.fetch;
   window.fetch = async function(u, o) {
     const mine = /GetShoppingResults/.test(String(u && u.url || u));
     if (!mine) return real.apply(this, arguments);
-    box.open++;
+    const q = {text: '', at: performance.now(), done: false};
+    box.reqs.push(q);
     try {
-      const r = await real.apply(this, arguments);
-      r.clone().text().then(t => box.texts.push(t)).catch(() => {}).finally(() => { box.open--; });
+      const r = await real.apply(this, arguments), copy = r.clone();
+      (async () => {
+        try {
+          const parts = copy.body.getReader(), dec = new TextDecoder();
+          for (;;) {
+            const {done, value} = await parts.read();
+            if (done) break;
+            q.text += dec.decode(value, {stream: true});
+            q.at = performance.now();
+          }
+        } catch (e) {}
+        q.done = true;
+      })();
       return r;
-    } catch (e) { box.open--; throw e; }
+    } catch (e) { q.done = true; throw e; }
   };
 })();
 """
+# [address, title, requests, requests not finished, characters received, ms since the last part]
+_STATE = """JSON.stringify((() => {
+  const r = window.__ts ? window.__ts.reqs : [];
+  return [location.href, document.title, r.length, r.filter(q => !q.done).length,
+          r.reduce((n, q) => n + q.text.length, 0), Math.round(performance.now() - Math.max(0, ...r.map(q => q.at)))];
+})())"""
+_TEXTS = "JSON.stringify(window.__ts ? window.__ts.reqs.map(q => q.text).filter(t => t) : [])"
+# Google often sends the whole list in a few seconds and closes the connection up to 45 s later. In 29 page
+# loads on 28 Dec 2026 the list never changed after 2 s without a new part.
+_QUIET_MS = 4000
 
 
 def decode(text):
@@ -99,15 +121,29 @@ def _load(url, timeout):
         cdp("Page.navigate", {"url": url})
 
         def state():
-            s = hv._ev(cdp, "JSON.stringify([location.href, document.title, window.__ts ? window.__ts.open : 0, "
-                            "window.__ts ? window.__ts.texts.length : 0])")
-            return json.loads(s) if s else ["", "", 0, 0]
+            s = hv._ev(cdp, _STATE)
+            return json.loads(s) if s else ["", "", 0, 0, 0, 0]
+
+        def texts():
+            return json.loads(hv._ev(cdp, _TEXTS) or "[]")
+
+        def has_flights():
+            try:
+                return bool(flights_of(texts()))
+            except gp.PageError:
+                return False
+        checked = [0]
 
         def ready():
-            href, _, still_open, n = state()
-            return "/sorry/" in href or "//consent." in href or (n and not still_open)
+            href, _, n, still_open, size, quiet = state()
+            if "/sorry/" in href or "//consent." in href or (n and not still_open):
+                return True
+            if quiet > _QUIET_MS and size != checked[0]:
+                checked[0] = size
+                return has_flights()
+            return False
         hv._wait_for(ready, timeout, 0.4)
-        href, title, _, n = state()
+        href, title, n, still_open, _, _ = state()
         if "/sorry/" in href:
             gp._refused_until[0] = time.time() + gp._REFUSED_WAIT_S
             raise gp.Refused("Google refused the request in the browser; wait before you search again")
@@ -115,7 +151,9 @@ def _load(url, timeout):
             raise gp.PageError("Google shows its cookie consent page in the browser: answer it once, then search again")
         if not n:
             raise gp.PageError(f"the page in the browser made no search in {timeout} s (title: {title[:60]!r})")
-        return json.loads(hv._ev(cdp, "JSON.stringify(window.__ts.texts)") or "[]")
+        if still_open and not has_flights():
+            raise gp.PageError(f"Google did not finish its answer in the browser in {timeout} s")
+        return texts()
     finally:
         sock.close()
         hv._close_tab(tab["id"], port)
