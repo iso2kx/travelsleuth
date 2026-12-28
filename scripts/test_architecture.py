@@ -197,13 +197,16 @@ def test_transport_impersonating_backends():
 
 def test_impersonating_sources_go_through_the_transport():
     import transport
-    import gf_page
     import hotel_fares
+    import tripcom_flights
     seen = []
     old = transport.request_text
     transport.request_text = lambda url, **kw: (seen.append(kw["policy"]) or "<html></html>")
     try:
-        gf_page._fetch("https://www.google.com/travel/flights?tfs=x")
+        try:
+            tripcom_flights.fares("SIN", "BKK", "2027-03-10", currency="USD")
+        except RuntimeError:
+            pass  # the fake page carries no fares
         hotel_fares.fetch({"ts": "x", "hl": "en"}, "Lisbon")
         assert seen[0].backend == "curl_cffi" and seen[0].impersonate == "chrome"
         assert seen[1].backend == "primp" and seen[1].params

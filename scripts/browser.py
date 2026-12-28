@@ -8,8 +8,13 @@ Order (the first that answers wins):
      browser you started yourself, with your own profile and logins: the scripts open, use and close
      their own tabs in it.
   4. An installed Chrome, Chromium or Edge: started with the tool's own profile in an off-screen
-     window (never your everyday profile). The profile is kept between runs, in the temp folder,
-     and the browser stays open for the next run.
+     window (never your everyday profile). The profile is kept between runs, in the temp folder.
+
+A browser from step 2 or 4 is closed when the script ends: an off-screen window still has a taskbar icon.
+It stays open only while another script has a page open in it. A browser from step 1 or 3 is never closed.
+
+Flight searches (gf_browser.py) use step 4 before step 2. In a test on 28 Dec 2026, Google's flight page
+showed fares in 16 of 16 loads in the installed Chrome, and in 5 of 16 loads in agent-browser.
 
 Why windowed and not headless: in a test on 16 Dec 2026, Booking.com sent headless Chrome a search
 page with no hotels in it (0 results, no error), and sent the same page with 15-25 hotels to a
@@ -22,6 +27,7 @@ Set FTP_CDP_URL=off to disable step 3 and 4 (agent-browser or your own address o
     python browser.py            # show which browser would be used, then stop
     python browser.py --selftest # offline checks
 """
+import atexit
 import json
 import os
 import shutil
@@ -146,10 +152,12 @@ def _free_port():
 def _launch(exe):
     prof = os.path.join(tempfile.gettempdir(), "travelsleuth-browser")
     os.makedirs(prof, exist_ok=True)
-    # Chrome writes DevToolsActivePort in its profile: reuse a browser still running from a
-    # previous run (a second launch on the same profile hands off to it and ignores our port)
+    # Reuse a browser still running from a previous run: a second launch on the same profile hands off
+    # to it and ignores our port. We save the port ourselves, because Chrome 159 writes its own
+    # DevToolsActivePort file only when it chooses the port (seen on 28 Dec 2026).
+    saved = os.path.join(prof, "travelsleuth-port")
     try:
-        with open(os.path.join(prof, "DevToolsActivePort")) as f:
+        with open(saved) as f:
             old = f"http://127.0.0.1:{int(f.readline().strip())}"
         if _version(old, timeout=2):
             return old, None
@@ -165,17 +173,24 @@ def _launch(exe):
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    subprocess.Popen(args, **kw)
+    proc = subprocess.Popen(args, **kw)
     base = f"http://127.0.0.1:{port}"
     for _ in range(20):
         time.sleep(0.5)
         if _version(base):
+            try:
+                with open(saved, "w") as f:
+                    f.write(str(port))
+            except OSError:
+                pass  # this run still works; only the next one cannot reuse the browser
             return base, None
+    proc.terminate()  # left running, it would keep the profile busy and block the next start too
     return None, "started the browser but it did not answer on its debugging port"
 
 
-def find(launch=True):
-    """Return (base_url, how, version_dict, note). Raises NoBrowser with setup steps."""
+def find(launch=True, installed_first=False):
+    """Return (base_url, how, version_dict, note). Raises NoBrowser with setup steps.
+    installed_first: try the installed Chrome, Chromium or Edge before agent-browser."""
     want = _from_setting()
     if want and want.lower() != "off":
         base = _base(want)
@@ -183,6 +198,14 @@ def find(launch=True):
         if not v:
             raise NoBrowser(f"FTP_CDP_URL / browser setting points at {base}, but nothing answers there.")
         return base, "your setting", v, headless_note(v)
+    if installed_first and launch and want.lower() != "off":
+        exe = _installed_chrome()
+        base, err = _launch(exe) if exe else (None, None)
+        if err:  # agent-browser rarely gets fares from Google, and waiting for it can take 90 s
+            raise NoBrowser(err)
+        v = _version(base) if base else None
+        if v:
+            return base, f"started {os.path.basename(exe)} (empty profile, off-screen)", v, headless_note(v)
     base = _agent_browser()
     if base:
         v = _version(base)
@@ -208,9 +231,54 @@ def find(launch=True):
         "The keyless hotel search (best_hotels.py) needs no browser.")
 
 
-def port(launch=True, quiet=False):
+def _pages(base):
+    with urllib.request.urlopen(base + "/json", timeout=3) as r:
+        return [t.get("url", "") for t in json.load(r) if t.get("type") == "page"]
+
+
+def _send_close(base):
+    import hotel_verify as hv
+    hv._attach(port_of(base), fresh=True)[2]("Browser.close")
+
+
+def _close(base):
+    """Close the tool's own browser, unless another script has a page open in it."""
+    try:
+        if any(u != "about:blank" for u in _pages(base)):
+            return
+        _send_close(base)
+    except Exception:  # Chrome drops the connection while it closes, or it was closed already
+        pass
+    end = time.time() + 5
+    while _version(base, timeout=1) and time.time() < end:
+        time.sleep(0.2)
+    time.sleep(1)  # let it release the profile: a start in this moment would be handed to the closing browser
+
+
+_closing = set()
+
+
+def _close_later(how):
+    if how in _closing:
+        return
+    _closing.add(how)
+    if how == "agent-browser":
+        exe = shutil.which("agent-browser")
+        atexit.register(lambda: subprocess.run([exe, "--session", AB_SESSION, "close"], capture_output=True, timeout=20))
+    else:
+        atexit.register(lambda: [_close(b) for b in _started])
+
+
+_started = set()  # addresses of the browser that _launch started or found again
+
+
+def port(launch=True, quiet=False, installed_first=False):
     """Port number for scripts that take --port. Prints which browser on stderr unless quiet."""
-    base, how, v, note = find(launch=launch)
+    base, how, v, note = find(launch=launch, installed_first=installed_first)
+    if how == "agent-browser" or how.startswith("started "):
+        if how != "agent-browser":
+            _started.add(base)
+        _close_later(how)
     if not quiet:
         print(f"browser: {how} ({(v or {}).get('Browser', '?')}) at {base}", file=sys.stderr)
         if note:
@@ -234,6 +302,23 @@ def _selftest():
         assert "nothing answers" in str(e)
     finally:
         del os.environ["FTP_CDP_URL"]
+    # a second run must find the browser of the first run, not start it again (Chrome then ignores the new port)
+    global _version
+    real, started, up = (_version, subprocess.Popen, tempfile.gettempdir), [], set()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            def popen(args, **kw):
+                started.append(args)
+                up.add("http://127.0.0.1:" + args[1].split("=")[1])
+            _version = lambda base, timeout=3: {"Browser": "x"} if base in up else None  # noqa: E731
+            subprocess.Popen, tempfile.gettempdir = popen, lambda: tmp
+            os.environ.setdefault("DISPLAY", ":0")
+            first = _launch("chrome")
+            assert first[0] and _launch("chrome") == first and len(started) == 1, (first, len(started))
+            up.clear()  # the browser was closed: start a new one
+            assert _launch("chrome")[0] in up and len(started) == 2
+        finally:
+            _version, subprocess.Popen, tempfile.gettempdir = real
     print("ALL TESTS PASSED")
 
 

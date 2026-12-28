@@ -153,7 +153,8 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
         try:
             return code, fares(origin, code, date, ret=ret, currency=currency,
                                max_hours=max_hours, cabin=cabin, adults=adults,
-                               children=children, stops=stops, cache_ttl=cache_ttl), None
+                               children=children, stops=stops, cache_ttl=cache_ttl,
+                               page_cheapest_only=True, quick=True), None
         except (SearchBackendError, InputError) as e:
             return code, [], str(e)[:160]
 
@@ -198,6 +199,7 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
                     "plus_days": best.get("plus_days", 0),
                     "book_url": best.get("book_url"),
                 }
+            row["partial"] = best.get("source") == "page" and not best.get("browser")
             if max_price is not None and row["price"] > max_price:
                 row = None
         if on_progress:
@@ -300,6 +302,8 @@ def _main(argv):
         ns = "NS" if r["nonstop"] else f"{r['stops']}"
         print(f"{i:>2} {cur+' '+str(int(r['price'])):>9}  {r['dest']:<4} {ns:>4} "
               f"{_hm(r['dur_min']):>8}  {r['city'][:14]:<14} {r['airlines']}")
+    if any(r["partial"] for r in rows):
+        print("ℹ️ Read from Google's thin results page, which lists fewer flights: a cheaper fare may be missing")
     print(f"\n{fx_note(cur)}  Booking links per dest via flight_prices --detail / the row's book_url.")
     print(f"top pick: {rows[0]['city']} ({rows[0]['dest']}) {cur} {int(rows[0]['price'])}  {rows[0]['book_url']}")
     return 0

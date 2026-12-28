@@ -21,6 +21,13 @@ Photos and reviews an AI agent can read. No API key, no account.**
 
 </div>
 
+> [!NOTE]
+> travelsleuth is an unofficial, free, open-source tool for personal trips. It is not connected with or
+> approved by Google, Booking.com, Agoda, Trip.com or the other sites. It reads websites, not official
+> APIs, so a site change or a block can break a search at any time. It is not for commercial use of
+> those sites' data. Check the price on the seller's site before you pay. For details, read
+> [Browser tools and terms](#browser-tools-and-terms).
+
 ## Quick start
 
 You need Python 3.10 or later.
@@ -34,7 +41,7 @@ pip install -r requirements.txt
 python3 scripts/doctor.py          # checks Python, packages, browser, ffmpeg, settings
 ```
 
-Run one hotel search and one flight search. Neither needs a browser:
+Run one hotel search and one flight search. The hotel search needs no browser. The flight search uses a browser if it finds one:
 
 ```bash
 # Six Lisbon hotels in one image, with prices, scores and Hotelist ratings
@@ -166,6 +173,12 @@ Booking, Agoda and Trip.com need a browser; Google and Wego do not. For Trip.com
 `python3 scripts/tripcom_value.py area "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17`
 adds private-room filters and room-level inspection.
 
+`area_search.py` accepts a place only if it is in the city that you name: within 100 km of the city
+centre, or inside the city's OpenStreetMap boundary box. It never uses a place with the same name in
+another city. The output prints the name and position of the place. Check them, because a small
+business can have the same name as a landmark. If the place search does not complete, the tool says so.
+That does not mean that the place does not exist. `--near LAT,LON` skips the place search.
+
 ### Watch a booked hotel for a price drop
 
 If your booking has free cancellation, a lower price later can save you money. `hotel_watch.py`
@@ -185,8 +198,8 @@ If the only match has extra words in the name, the watch stops and asks for the 
 
 `best_fares.py` searches Google Flights and Wego together and merges results by flight number. By
 default it shows only fares sold by the airline itself. Source adapters live in
-`scripts/flight_providers.py`; Google Flights uses its public results page first, with the optional
-deeper fli RPC available through `--rpc`.
+`scripts/flight_providers.py`. Flight searches can open a browser by
+themselves (see [Browser tools and terms](#browser-tools-and-terms)).
 
 ```bash
 python3 scripts/best_fares.py JFK LHR 2027-03-10
@@ -268,17 +281,18 @@ Use `--help` on any script for all options.
 | `best_fares.py` | Search one route on several sources (start here) |
 | `trip_planner.py` | Add up flights and hotels for a trip with several stops |
 | `split_tickets.py` | Price separate tickets through a hub |
-| `multicity_prices.py` | Price a multi-city trip; one ticket if Google allows it, else separate live-quoted legs |
+| `multicity_prices.py` | Price a multi-city trip; one ticket if Google allows it (browser), else separate live-quoted legs |
 | `discover.py`, `explore.py` | Find cheap destinations from one airport |
 | `fare_watch.py` | Record a fare and alert on a target price or new low |
 | `scan_legs.py` | Tell a route with no flights from a failed search |
 | `tripcom_flights.py` | Checked-bag allowance of each fare |
 | `flight_prices.py`, `wego.py`, `kiwi.py`, `skiplagged.py` | Search one source only |
+| `gf_browser.py` | Read Google's flight page in a real browser |
 | **Utilities** | |
 | `settings.py` | Save currency, country and party preferences |
 | `cache.py` | Inspect or clear the on-disk response cache |
 | `doctor.py` | Check Python, packages, fli version, ffmpeg, browser and settings |
-| `browser.py` | Show which browser the browser tools will use |
+| `browser.py` | Show which browser the hotel browser tools will use |
 | `travelsleuth.py` | Run any tool by subcommand (`travelsleuth.py --help`) |
 
 <details>
@@ -383,6 +397,12 @@ site is missed, add its domain to `airline_direct`, or set
 `FTP_AIRLINE_DIRECT=lufthansa.com,ana.co.jp` for one run. `FTP_AGENCIES=site.com=Name` marks a site
 as an agency without editing the file.
 
+`FTP_FLIGHT_BROWSER` and `FTP_CDP_URL` control the browser for flights (see
+[Browser tools and terms](#browser-tools-and-terms)).
+
+`FTP_GEOCODER_URL` sets another Nominatim server for place search. Give the full search address, for
+example `https://example.org/search`.
+
 </details>
 
 ## Cache
@@ -396,6 +416,9 @@ are fast and gentle on rate limits. Inspect with `cache.py stats` or `cache.py l
 `hotel_verify.py` and `tripcom_value.py` use a browser, as do the opt-in live paths
 (`hotel_fares.py --verify`, `trip_planner.py --verify-hotels`, `hotel_watch.py --verify`). None log in.
 
+When a script ends, the tool closes the browser that it started. It never closes a browser that you
+opened. During a search, a browser icon can appear on the taskbar.
+
 > [!WARNING]
 > **Terms of use.** Booking.com and Agoda do not allow automated access, including AI assistants
 > that use a browser, for commercial or personal use. Trip.com's `robots.txt` disallows its search
@@ -403,12 +426,44 @@ are fast and gentle on rate limits. Inspect with `cache.py stats` or `cache.py l
 > use these tools, the risk is yours. Use them only for your own trips, at a low rate, and never
 > from a scheduled job.
 
-The tool finds a browser in this order: `FTP_CDP_URL` → [agent-browser](https://github.com/vercel-labs/agent-browser)
+For hotels, the tool finds a browser in this order: `FTP_CDP_URL` → [agent-browser](https://github.com/vercel-labs/agent-browser)
 if installed → a browser listening on port 9222/9223/9229 → installed Chrome, Chromium or Edge. Run
 `python3 scripts/browser.py` to see which it will use. A `hotel_verify.py` search takes about 65–75
 seconds. Do not use headless mode: on 16 Dec 2026 Booking.com sent headless Chrome a page with no
 hotels and no error; the tool prints a warning when the browser is headless. `tripcom_value.py
 --photos` also needs [ffmpeg](https://ffmpeg.org/) on `PATH` or in `FFMPEG`.
+
+**Flights.** Some flight searches open a browser by themselves. `multicity_prices.py` uses the browser
+first, because the plain page has no multi-city rows. `explore.py` and `tripcom_flights.py` do not use
+these Google searches.
+
+Single searches also open Google's results page in the browser first: `best_fares.py`,
+`flight_prices.py`, `fare_watch.py`, `trip_planner.py` and the whole-trip search of `split_tickets.py`.
+In a test of 18 searches, the plain page missed the cheapest fare that the browser found in 7. For one
+Singapore to Paris return, the plain page showed USD 668 and the browser showed USD 619. If the browser
+does not work, these searches read the plain page. The output then says that the browser check failed
+and that a cheaper fare may be missing.
+
+Scans make many searches, so they read the plain page first: `discover.py`, `scan_legs.py`,
+`flight_prices.py --flex` and the hub legs of `split_tickets.py`. They open the browser only when the
+plain page lists fewer than 5 flights. They can miss a cheaper fare. To check the best result, run a
+single search on it.
+
+The browser opens in an off-screen window, with the tool's own empty profile. It does not log in.
+Google's own page makes the search request. The tool only reads the answer.
+
+For flights, the tool finds a browser in this order: `FTP_CDP_URL` → installed Chrome, Chromium or
+Edge → agent-browser → a browser on port 9222/9223/9229. In a test, Google's flight page showed fares
+in 16 of 16 loads in installed Chrome and 5 of 16 loads in agent-browser.
+
+To stop the tool from opening a browser for flights, set `FTP_FLIGHT_BROWSER=off`. Do this for a
+scheduled job on a computer without a desktop. The tool then reads the plain page only, then Google's
+old internal endpoint. This is faster, and it can miss cheaper fares.
+
+Google's terms do not allow automated access that goes against its `robots.txt`. On 28 Dec 2026,
+`robots.txt` did not disallow the results page that the tool reads (`/travel/flights?...`). It did
+disallow the booking pages (`/travel/flights/booking`). The tool prints booking links for you to open.
+It does not open them.
 
 ## Known limits
 
@@ -444,11 +499,35 @@ hotels and no error; the tool prints a warning when the browser is headless. `tr
 - **Hotelist allows 50 lookups per day;** `hotel_compare.py` caches each lookup for 7 days.
 - **Airline fares only means fewer results.** Kiwi.com and Skiplagged sell as agencies; add
   `--agencies` to see them.
-- **Google Flights has no public API.** Search uses the public results page by default; the deeper
-  `fli` RPC path is optional (`--rpc`) and needs `flights` 0.9.0. Multi-city still uses that RPC.
+- **Google Flights has no public API.** The tool reads Google's results page, so it can return fewer
+  flights than the website shows.
+- **Google's old internal endpoint often fails.** The tool reaches it through `fli` (`flights` 0.9.0).
+  When the page has answered, the tool asks it once for extra flights. Searches that need only the
+  cheapest fare (`fare_watch.py`, `discover.py`, `--flex`) do not ask it then. When the page and the
+  browser both fail, the tool asks it up to 4 times. `flight_prices.py --rpc` also asks it up to 4
+  times, which is slower.
+- **Some Google searches check only the 5 cheapest choices.** For a return trip, the tool reads return
+  flights for the 5 cheapest outbound flights on the page. The output says how many it checked. The
+  price is the total for that exact pair of flights. For a multi-city trip on one ticket, the tool
+  follows only the 5 cheapest choices after each leg, and the output says so.
+- **`multicity_prices.py` can return separate tickets.** The default mode (`auto`) looks for one ticket
+  in the browser, then asks the old endpoint. Then it adds up separate tickets and prints a warning.
+  `--mode one-ticket` accepts only one ticket. `--mode separate` skips the one-ticket search. With
+  `FTP_FLIGHT_BROWSER=off`, the tool can still give separate-ticket prices.
+- **Google can refuse a request.** That run then does not ask the page again for 10 minutes.
+- **Chrome can fail to start correctly.** That run then does not try the browser again for 10 minutes.
+- **Google's list can change from one load to the next.** In a test, 1 of 6 loads of the same Singapore
+  to Seoul search did not list the cheapest fare (USD 325) and showed USD 358. One search does not prove
+  the lowest fare. A `fare_watch.py` price can go up and down for this reason.
+- **`fare_watch.py` compares a price only with earlier prices from the same source.** The three sources
+  are the browser, the plain page and the old endpoint. `partial` means that the tool could not read
+  some flights. It does not record those checks.
 - **Wego totals with children are estimates;** Google prices children exactly.
-- **A full flight search takes about 40 seconds** because Wego collects prices from many sellers.
+- **A `best_fares.py` search with Wego took 35 to 59 s** because Wego collects prices from many sellers.
   `--wego-budget 20` uses prices within 20 seconds (in a test it missed fares up to 11 cheaper).
+- **Search times differ.** On 28 Dec 2026, 52 live searches ran on one Windows computer. A
+  one-way search took 12 to 29 s and a return search took 19 to 40 s. A multi-city search on one ticket
+  took 19 to 45 s. A slow answer from Google can make a search take longer than these times.
 - **Wego allows about 10 new searches per minute and 500 per day.** Complete searches are cached for
   1 h (`wego.py --no-cache` bypasses this). The airline list has about 95 sites; an airline it misses
   is hidden as an agency — add its domain or set `FTP_AIRLINE_DIRECT` for one run.
@@ -469,13 +548,26 @@ python3 test_parser_fixtures.py
 python3 test_fuzz_parsers.py
 ```
 
-Script self-tests: `browser.py --selftest`, `hotel_compare.py --selftest`, `hotel_reviews.py
+Script self-tests: `gf_browser.py --selftest`, `browser.py --selftest`, `hotel_compare.py --selftest`, `hotel_reviews.py
 --selftest`, `hotel_watch.py --selftest`, `tripcom_value.py selftest`, `tripcom_flights.py selftest`,
 `doctor.py --selftest`.
 
 GitHub Actions runs these on Linux and Windows with Python 3.10 and 3.13. A separate weekly workflow
 (`live-canary.yml`, also runnable on demand) does one gentle live flight and hotel search to flag
 site markup drift.
+
+## Credits
+
+- Place search and walking distances use OpenStreetMap data:
+  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licence ODbL.
+- Place search uses the public Nominatim server. Its
+  [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most 1 request per
+  second and no bulk use. The tool keeps places for 30 days and empty answers for 1 day.
+- `scripts/airlines.json` comes from
+  [OpenTravelData](https://github.com/opentraveldata/opentraveldata), licence
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: the file keeps only active
+  airlines with a two-character code, and `scripts/airlines_fixups.json` corrects a few names.
+  `scripts/update_airlines.py` refreshes the file.
 
 ## License
 

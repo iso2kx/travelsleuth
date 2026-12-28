@@ -175,6 +175,22 @@ def test_google_fault_still_answers():
     assert r["rows"][0]["best"] == 285.0 and r["rows"][0]["google"] is None
 
 
+def test_hidden_agency_fares_and_page_note():
+    fake_sources([], [], [row(["BA112"], 285.0, seller="kiwi.com"), row(["BA114"], 290.0, seller="kiwi.com")])
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", direct_only=True)
+    assert r["rows"] == [] and "2 travel-agency fares hidden" in r["sources"]["wego"]["note"], r["sources"]
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", direct_only=False)
+    assert "hidden" not in r["sources"]["wego"]["note"] and len(r["rows"]) == 2
+    fake_sources([row(["BA112"], 290.0, page=True, page_note="1 could not be read")], [], [])
+    r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")
+    note = r["sources"]["google"]["note"]
+    assert note.startswith("partial") and "1 could not be read" in note, note
+    for extra, want in (({}, "read in a browser"), ({"incomplete": True}, "partial: read in a browser")):
+        fake_sources([row(["BA112"], 290.0, page=True, browser=True, page_note="read in a browser", **extra)], [], [])
+        note = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")["sources"]["google"]["note"]
+        assert note == want, note  # the browser has the full list
+
+
 def test_flight_key():
     assert flight_key("TR 0608") == "TR608" and flight_key("tr608") == "TR608" and flight_key("5J818") == "5J818"
 
@@ -190,6 +206,8 @@ def test_watch_rules():
     ok = fw.check("JFK", "LHR", "2027-03-10")
     assert ok["status"] == "ok" and calls["ttl"] == 0, (ok, calls)  # never cached
     calls["next"] = [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}]
+    assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "ok"
+    calls["next"] = [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page", "incomplete": True}]
     assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "partial"
     calls["next"] = []
     assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "empty"
@@ -202,7 +220,7 @@ def test_watch_rules():
     # CLI: degraded checks are NOT written; ok checks are; new low alerts (exit 3)
     d = tempfile.mkdtemp()
     hist = os.path.join(d, "h.jsonl")
-    fw.fares = lambda *a, **k: [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}]
+    fw.fares = lambda *a, **k: [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page", "incomplete": True}]
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 2 and not os.path.exists(hist)
     fw.fares = lambda *a, **k: [{"price": 300.0, "flight_numbers": ["BA112"], "source": "rpc"}]
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 0
@@ -210,6 +228,10 @@ def test_watch_rules():
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 3
     lines = [json.loads(x) for x in open(hist, encoding="utf-8")]
     assert [x["price"] for x in lines] == [300.0, 280.0], lines
+    # the results page is another list: its first price is recorded, but it is no "new low" against the old one
+    for price, code in ((270.0, 0), (260.0, 3)):
+        fw.fares = lambda *a, **k: [{"price": price, "flight_numbers": ["BA112"], "source": "page"}]
+        assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == code, price
 
 
 def test_return_flex_kiwi_nights():
@@ -234,6 +256,7 @@ def test_return_flex_kiwi_nights():
 
 def main():
     for t in (test_kiwi_and_return_pointer, test_merge, test_filters, test_round_trip_keys, test_sellers, test_google_fault_still_answers,
+              test_hidden_agency_fares_and_page_note,
               test_flight_key, test_watch_rules, test_airline_names, test_return_flex_kiwi_nights):
         t()
         print("ok", t.__name__)

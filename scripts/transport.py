@@ -2,8 +2,9 @@
 
 Backends (chosen per call with `HttpPolicy.backend`):
   - "urllib"    — default, no TLS fingerprint. Used by every plain JSON/HTML source.
-  - "curl_cffi" — Chrome TLS/HTTP2 impersonation. Needed by Google's results page and the
-                  Trip.com API, which reject a Python TLS fingerprint.
+  - "curl_cffi" — Chrome TLS/HTTP2 impersonation. Needed by the Trip.com API, which rejects a
+                  Python TLS fingerprint. (Google's results page has its own session in
+                  gf_page.py: it must keep cookies and stop for 10 minutes after a refusal.)
   - "primp"     — Chrome impersonation with a thread-local persistent client (connection
                   reuse). Needed by Google Hotels.
 The impersonating libraries are imported lazily, so a plain source never pays for them.

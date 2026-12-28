@@ -1333,29 +1333,20 @@ def _http_json(url, timeout=12):
         policy=transport.HttpPolicy(retries=1, timeout=timeout, headers={"User-Agent": _UA}))
 
 
-def _geocode(query, cache_ttl=2592000):
-    """A raw "lat,lon", or a place name via OpenStreetMap Nominatim -> (lat, lon), else None. Hits are
-    cached 30 days; misses are not, so one network error does not hide a place for a month."""
+def _geocode(query):
+    """A raw "lat,lon", or a place name via OpenStreetMap (geo.py) -> (lat, lon), else None.
+    A search that did not complete prints a warning, so it does not look like an unknown place."""
     m = re.fullmatch(r"\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*", query)
     if m:
         lat, lon = float(m.group(1)), float(m.group(2))
         return (lat, lon) if abs(lat) <= 90 and abs(lon) <= 180 else None
-    key = ("geocode", query)
-    hit = cache_get(key, ttl=cache_ttl)
-    if hit:
-        return tuple(hit)
-    url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
-        {"q": query, "format": "json", "limit": 1})
+    import geo
     try:
-        time.sleep(1)  # Nominatim ToS: max 1 req/s
-        data = _http_json(url)
-        if data:
-            coord = (float(data[0]["lat"]), float(data[0]["lon"]))
-            cache_set(key, list(coord))
-            return coord
-    except Exception as e:
-        _dbg(f"geocode {query!r}: {type(e).__name__}: {e}")
-    return None
+        rows = geo.nominatim(query)
+    except geo.GeoUnavailable as e:
+        print(f"⚠️  {e}: walking distances are missing, the place may still exist", file=sys.stderr)
+        return None
+    return (rows[0]["lat"], rows[0]["lon"]) if rows else None
 
 
 def _walk_route(lat1, lon1, lat2, lon2):
@@ -2171,6 +2162,9 @@ def main(argv):
         lc = res.get("landmark_coord")
         loc = f" @ {lc[0]:.4f},{lc[1]:.4f}" if lc else " (could not geocode!)"
         print(f"📍 walking distance to: {a.landmark}{loc}")
+        if lc:
+            import geo
+            print(f"   map data {geo.CREDIT}")
     print(f"{res['count']} available properties\n")
     for h in res["hotels"][:a.top]:
         tag = {"dorm": "DORM", "private": "PRIV", "?": "?   "}[h["room_type"]]

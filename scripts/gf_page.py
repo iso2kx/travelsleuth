@@ -4,9 +4,11 @@
 A second, independent transport next to fli's GetShoppingResults RPC:
   * price_insight(): Google's "Prices are currently low/typical/high" verdict,
     typical range, lowest price and ~60-day price history (data[5] of ds:1).
-  * read_page(): one-way itineraries parsed with fli's own row parser - used by
-    flight_prices.fares() as an AUTOMATIC FALLBACK when the RPC keeps answering
-    with the HTTP-200 gRPC fault envelope.
+  * search_page(): one-way and return itineraries parsed with fli's own row parser -
+    read by flight_prices.fares() before the RPC (scans: first; single searches: after
+    the browser, gf_browser.py) since 28 Dec 2026, because the RPC now
+    fails most requests that do not carry the signature of Google's own page.
+  * search_multi(): multi-city trips, in a real browser (gf_browser.py).
 
 Why it exists (verified 2026-11-05): during a ~30 min Google incident the RPC
 returned gRPC 13 on EVERY route while this page served 139 rows on a long-haul route, all
@@ -22,16 +24,16 @@ import base64
 import json
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import (fix_path, cache_get, cache_set, normalize_currency, airports,  # noqa: E402
-                     check_dates, run_cli)
+from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
+                     check_dates, run_cli, _BASE_GAP_S)
 fix_path()
-import transport  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
 
 BASE = "https://www.google.com/travel/flights"
@@ -48,6 +50,14 @@ class PageError(ProviderError):
 
     def __init__(self, message, *, retryable=True, source="google_page"):
         super().__init__(source, message, retryable=retryable)
+
+
+class BotCheck(PageError):
+    """Google sent its "Verifying your request" page instead of results."""
+
+
+class Refused(PageError):
+    """Google refused the request (HTTP 403/429 or its "unusual traffic" page). Never retried."""
 
 
 # ---- tfs protobuf encoder (field numbers from viajante/tfs.py, MIT) ----------
@@ -88,8 +98,51 @@ def _selected_legs(flight):
     return out
 
 
-def _leg(date, dep, arr, max_stops, selected=None):
-    out = _ld(2, date.encode())
+_ALLIANCE = {"oneworld": "ONEWORLD", "skyteam": "SKYTEAM", "star": "STAR_ALLIANCE"}
+
+
+def _split(v):
+    return [x.strip() for x in (v or "").split(",") if x.strip()]
+
+
+def _leg_filters(f):
+    """Filters that Google reads from each leg. Same keys as flight_prices.build_filters()."""
+    f = f or {}
+    out = b"".join(_ld(6, _ALLIANCE[a.lower()].encode()) for a in _split(f.get("alliance")))
+    out += b"".join(_ld(6, a.upper().encode()) for a in _split(f.get("airlines")))
+    out += b"".join(_ld(7, a.upper().encode()) for a in _split(f.get("exclude_airlines")))
+    out += b"".join(_ld(15, a.upper().encode()) for a in _split(f.get("via")))
+    if f.get("min_layover_h"):
+        out += _vi(17, int(f["min_layover_h"] * 60))
+    if f.get("max_layover_h"):
+        out += _vi(18, int(f["max_layover_h"] * 60))
+    if f.get("less_emissions"):
+        out += _ld(19, b"\x01")
+    return out
+
+
+def passes(flight, f, first_leg=True):
+    """Filters that the page ignores or that it has no field for, checked on the row itself. The time window
+    is for the first leg only, as in the main endpoint. In a test on 28 Dec 2026 the page still listed BA
+    after 'exclude BA', so that filter is always checked here."""
+    f = f or {}
+    if not flight.legs:
+        return False
+    if {_iata(x.airline) for x in flight.legs} & {a.upper() for a in _split(f.get("exclude_airlines"))}:
+        return False
+    if f.get("price_cap") and (flight.price is None or flight.price > f["price_cap"]):
+        return False
+    if first_leg:
+        for when, name in ((flight.legs[0].departure_datetime, "depart"), (flight.legs[-1].arrival_datetime, "arrive")):
+            hour = when.hour + when.minute / 60
+            after, before = f.get(name + "_after"), f.get(name + "_before")
+            if (after is not None and hour < after) or (before is not None and hour > before):
+                return False
+    return True
+
+
+def _leg(date, dep, arr, max_stops, selected=None, filters=None):
+    out = _ld(2, date.encode()) + _leg_filters(filters)
     if max_stops is not None:
         out += _vi(5, max_stops)
     if selected is not None:
@@ -101,8 +154,28 @@ def _leg(date, dep, arr, max_stops, selected=None):
     return out
 
 
+def _token(legs, trip, *, adults=1, children=0, cabin="economy", filters=None):
+    f = filters or {}
+    out = _vi(1, 28) + _vi(2, 2) + legs
+    out += b"".join(_vi(8, 1) for _ in range(int(adults))) + b"".join(_vi(8, 2) for _ in range(int(children)))
+    out += _vi(9, _CABIN.get(cabin, 1))
+    if f.get("carry_on") or f.get("bags"):
+        out += _ld(13, _vi(2, int(bool(f.get("carry_on")))) + _vi(3, int(f.get("bags") or 0)))
+    out += _vi(14, 1) + _vi(19, trip)
+    if f.get("exclude_basic_economy"):
+        out += _vi(25, 1)
+    return base64.urlsafe_b64encode(out).decode().rstrip("=")
+
+
+def multi_url(legs, chosen=(), *, currency=None, **kw):
+    """Results page of a multi-city trip: legs = [(dep, arr, date), ...]; chosen = the flights picked so far."""
+    segs = b"".join(_ld(3, _leg(d, a, b, None, chosen[i] if i < len(chosen) else None))
+                    for i, (a, b, d) in enumerate(legs))
+    return BASE + "?" + urllib.parse.urlencode({"tfs": _token(segs, 3, **kw), "hl": "en", "curr": _cur(currency)})
+
+
 def encode_tfs(dep, arr, date, ret=None, *, adults=1, children=0, cabin="economy",
-               stops=None, selected=None):
+               stops=None, selected=None, filters=None):
     """Build the public results-page `tfs` token (fli 0.11 page transport layout)."""
     ms = _STOPS.get(stops, None)
     if stops in ("nonstop", "0", 0):
@@ -111,14 +184,10 @@ def encode_tfs(dep, arr, date, ret=None, *, adults=1, children=0, cabin="economy
         ms = 1
     elif stops in ("2", 2):
         ms = 2
-    legs = _ld(3, _leg(date, dep, arr, ms, selected))
+    legs = _ld(3, _leg(date, dep, arr, ms, selected, filters))
     if ret:
-        legs += _ld(3, _leg(ret, arr, dep, ms))
-    payload = _vi(1, 28) + _vi(2, 2) + legs
-    payload += b"".join(_vi(8, 1) for _ in range(int(adults)))
-    payload += b"".join(_vi(8, 2) for _ in range(int(children)))
-    payload += _vi(9, _CABIN.get(cabin, 1)) + _vi(14, 1) + _vi(19, 1 if ret else 2)
-    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+        legs += _ld(3, _leg(ret, arr, dep, ms, None, filters))
+    return _token(legs, 1 if ret else 2, adults=adults, children=children, cabin=cabin, filters=filters)
 
 
 def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
@@ -128,20 +197,45 @@ def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
 
 
 # ---- fetch + parse -----------------------------------------------------------
+_BOT_CHECK = "Verifying your request"
+_session = [None]
+_session_lock = threading.Lock()
+_refused_until = [0.0]
+_REFUSED_WAIT_S = 600
+
+
+def _http():
+    """One session (connection and cookies) kept from page to page, as in a browser. Google decides about
+    the bot check per session, and the decision sticks. Tests on 28 Dec 2026: with a new session for each
+    page, 6 of 48 pages got the check; one good session got 0 of 48; one checked session got 48 of 48.
+    So _fetch() keeps a good session and drops a checked one."""
+    from curl_cffi import requests
+    with _session_lock:
+        if _session[0] is None:
+            _session[0] = requests.Session(impersonate="chrome")
+        return _session[0]
+
+
 def _fetch(url):
-    # Google rejects a Python TLS fingerprint: this one source needs Chrome impersonation.
-    # No transport retries here -- _fetch_ds1 owns the attempt loop for the page.
-    try:
-        return transport.request_text(
-            url, source="google_page",
-            policy=transport.HttpPolicy(retries=0, timeout=30, backend="curl_cffi",
-                                        impersonate="chrome"))
-    except ProviderError as e:
-        raise PageError(e.message) from None
+    if time.time() < _refused_until[0]:  # a scan of many routes must not keep asking
+        raise Refused("Google refused an earlier request; not asked again for 10 minutes")
+    throttle(_BASE_GAP_S)  # not the adaptive gap: RPC faults widen that one, and this page is not the RPC
+    s = _http()
+    r = s.get(url, timeout=30)
+    if r.status_code in (403, 429) or "/sorry/" in str(r.url):
+        _refused_until[0] = time.time() + _REFUSED_WAIT_S
+        raise Refused(f"Google refused the request (HTTP {r.status_code}); wait before you search again")
+    if r.status_code != 200:
+        raise PageError(f"HTTP {r.status_code}")
+    if _BOT_CHECK in r.text:
+        with _session_lock:
+            if _session[0] is s:  # another thread may have replaced it already
+                _session[0] = None
+    return r.text
 
 
 def _fetch_ds1(url, attempts=3):
-    """Fetch the page and return (html, ds:1 data), retrying transient empty/blocked pages."""
+    """Fetch the page and return (html, ds:1 data), retrying transient empty pages and bot checks."""
     last = None
     for i in range(max(1, attempts)):
         try:
@@ -150,17 +244,21 @@ def _fetch_ds1(url, attempts=3):
                 raise PageError("Google returned an ErrorResponse")
             data = _ds1(html)
             return html, data
+        except Refused:
+            raise
         except PageError as e:
             last = e
         except Exception as e:
             last = PageError(f"{type(e).__name__}: {e}")
         if i + 1 < attempts:
-            time.sleep((0.5, 1.5)[min(i, 1)])
+            time.sleep((2, 5)[min(i, 1)])
     raise last or PageError("no ds:1 data block")
 
 
 def _ds1(html):
     m = _DS1.search(html)
+    if not m and _BOT_CHECK in html:
+        raise BotCheck("Google showed its bot check")
     if not m:
         raise PageError("no ds:1 data block (markup drift, consent wall or block)")
     try:
@@ -212,59 +310,139 @@ def _rows(data):
 
 
 def read_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
-              cabin="economy", stops=None, selected=None):
-    """{'url','insight','flights':[FlightResult],'seen','bad'} - one GET, uncached."""
+              cabin="economy", stops=None, selected=None, attempts=3, filters=None, browser=False):
+    """{'url','insight','flights':[FlightResult],'seen','bad'} - one page, uncached.
+    browser=True: open the page in a real browser (slower; finds flights on thin routes too)."""
     currency = normalize_currency(currency)
     url = page_url(dep, arr, date, ret, currency=currency, adults=adults,
-                   children=children, cabin=cabin, stops=stops, selected=selected)
-    html, data = _fetch_ds1(url)
+                   children=children, cabin=cabin, stops=stops, selected=selected, filters=filters)
+    if browser:
+        import gf_browser
+        flights = gf_browser.read(url, attempts=min(attempts, 2))
+        return {"url": url, "insight": None, "flights": flights, "seen": len(flights), "bad": 0}
+    html, data = _fetch_ds1(url, attempts)
     flights, seen, bad = _rows(data)
     return {"url": url, "insight": parse_insight(html, data, currency),
             "flights": flights, "seen": seen, "bad": bad}
 
 
+def _is_return(ob, rb, ret):
+    """Google can ignore the chosen outbound flight and list outbound flights again. Those are not return flights."""
+    return bool(rb.legs) and rb.legs[0].departure_datetime.date().isoformat() == ret \
+        and rb.legs[0].departure_airport != ob.legs[0].departure_airport
+
+
 def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
-                cabin="economy", stops=None, top_n=5):
+                cabin="economy", stops=None, max_hours=None, top_n=5, cheapest_only=False, stats=None,
+                filters=None, browser=False):
     """Page transport for one-way or round-trip.
 
-    One-way returns FlightResult rows. Round-trip returns (outbound, return) pairs; each pair's
-    outbound copy carries the round-trip total so callers can read either leg's price.
+    One-way returns FlightResult rows. Round-trip returns (outbound, return) pairs. On the first page an
+    outbound's price is the cheapest total WITH it; on the page for a chosen outbound, a return flight's
+    price is the total for that exact pair. So the pair's price is always the return row's price.
+
+    Reads 1 page + 1 for each of the `top_n` cheapest outbound flights. `cheapest_only` stops as soon as no
+    later outbound can be cheaper (usually after 1). `stats` (a dict) receives listed / outbounds / checked / failed.
+    Raises PageError when nothing could be proven; never returns a guess.
     """
     currency = normalize_currency(currency)
+    kw = dict(currency=currency, adults=adults, children=children, cabin=cabin, stops=stops,
+              filters=filters, browser=browser)
+    cap = _STOPS.get(stops)
+
+    def fits(f, first_leg=True):
+        return (f.price is not None and passes(f, filters, first_leg) and (cap is None or f.stops <= cap)
+                and (max_hours is None or f.duration <= max_hours * 60))
+
+    first = read_page(dep, arr, date, ret, **kw)["flights"]
+    if stats is not None:
+        stats["listed"] = len(first)
     if ret is None:
-        return read_page(dep, arr, date, currency=currency, adults=adults, children=children,
-                         cabin=cabin, stops=stops)["flights"]
-    first = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
-                      cabin=cabin, stops=stops, selected=None)
-    # With no selected outbound the page may return the outbound board only; if it already
-    # carries pairs, just return them.
-    rows = first["flights"]
-    if not rows:
-        raise PageError("round-trip page returned no outbound rows")
-    rows.sort(key=lambda f: (f.price is None, f.price or 0))
-    cand = rows[:max(1, int(top_n))]
-    from concurrent.futures import ThreadPoolExecutor
+        return list(filter(fits, first))
+    outs = sorted(filter(fits, first), key=lambda f: f.price)
+    if not outs:
+        raise PageError("the results page lists no outbound flight that fits")
+    pairs, err, attempts, checked, failed = [], None, 3, 0, 0
 
-    def expand(ob):
-        try:
-            part = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
-                             cabin=cabin, stops=stops, selected=ob)["flights"]
-        except Exception:
-            return []
-        out = []
-        for rb in part:
-            if rb.price is None:
+    def returns(ob):
+        """The plain page is faster and enough when it lists return flights with a price; if not, use the browser."""
+        for b in ((False, True) if browser else (False,)):
+            try:
+                back = read_page(dep, arr, date, ret, selected=ob, attempts=attempts, **{**kw, "browser": b})["flights"]
+            except Refused:
+                raise
+            except PageError:
+                if b == browser:
+                    raise
                 continue
-            ob2 = ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency})
-            out.append((ob2, rb))
-        return out
+            if b == browser or any(rb.price is not None and _is_return(ob, rb, ret) for rb in back):
+                return back
+    todo = outs[:max(1, int(top_n))]
+    for i, ob in enumerate(todo):
+        if cheapest_only and pairs and min(rb.price for _, rb in pairs) <= ob.price:
+            break
+        try:
+            back = returns(ob)
+            if back and not any(_is_return(ob, rb, ret) for rb in back):
+                raise PageError("Google ignored the chosen outbound flight")
+            if back and not any(rb.price is not None and _is_return(ob, rb, ret) for rb in back):
+                raise PageError("Google listed the return flights without a price")
+        except Refused as e:  # Google said stop: the outbounds left over are not checked
+            err, failed = e, failed + len(todo) - i
+            break
+        except Exception as e:
+            err, failed, attempts = e, failed + 1, 1  # do not hammer a page that is blocking us
+            continue
+        if not back:  # Google priced a return trip with this flight, so there is at least one
+            err, failed = PageError("Google sent an empty return list for a flight that has a return price"), failed + 1
+            continue
+        checked += 1
+        pairs += [(ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency}), rb)
+                  for rb in back if fits(rb, False) and _is_return(ob, rb, ret)]
+    if stats is not None:
+        stats.update(outbounds=len(outs), checked=checked, failed=failed)
+    if not pairs:
+        raise err or PageError(f"no return flight fits the {checked} cheapest outbound flights checked")
+    return sorted(pairs, key=lambda p: p[1].price)
 
-    combos = []
-    with ThreadPoolExecutor(max_workers=max(1, min(5, len(cand)))) as ex:
-        for part in ex.map(expand, cand):
-            combos.extend(part)
-    combos.sort(key=lambda pair: pair[1].price)
-    return combos
+
+def search_multi(legs, *, currency=None, adults=1, children=0, cabin="economy", top_n=5, stats=None):
+    """Multi-city trips as tuples of FlightResult, cheapest first. Needs a browser: the plain page has no rows.
+
+    A flight's price on each page is the cheapest total WITH it, so the price on the last leg's page is the
+    total for the whole trip. After each leg, the `top_n` cheapest choices are followed:
+    1 + top_n x (legs - 1) pages. Raises PageError when nothing could be proven.
+    """
+    import gf_browser
+    currency = normalize_currency(currency)
+    kw = dict(currency=currency, adults=adults, children=children, cabin=cabin)
+    trips, failed, err = [()], 0, None
+    for n, (dep, _, date) in enumerate(legs):
+        grown, starts = [], set(airports(dep))
+        for i, chosen in enumerate(trips):
+            try:
+                rows = gf_browser.read(multi_url(legs, chosen, **kw))
+                right = [f for f in rows if f.price is not None and f.legs
+                         and _iata(f.legs[0].departure_airport) in starts
+                         and f.legs[0].departure_datetime.date().isoformat() == date]
+                if rows and not right:
+                    raise PageError("Google ignored the chosen flights")
+                if n and not rows:  # Google priced a trip with these flights, so there is a next leg
+                    raise PageError("Google sent an empty list for the next leg")
+            except Refused as e:
+                err, failed = e, failed + len(trips) - i
+                break
+            except PageError as e:
+                err, failed = e, failed + 1
+                continue
+            grown += [(*chosen, f) for f in right]
+        if not grown:
+            raise err or PageError(f"Google lists no flight for leg {n + 1}")
+        grown.sort(key=lambda t: t[-1].price)
+        trips = grown if n == len(legs) - 1 else grown[:max(1, int(top_n))]
+    if stats is not None:
+        stats.update(followed=top_n, failed=failed)
+    return [tuple(f.model_copy(update={"price": t[-1].price}) for f in t) for t in trips]
 
 
 def price_insight(dep, arr, date, ret=None, *, currency=None, cache_ttl=3600, **kw):

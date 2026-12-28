@@ -224,17 +224,22 @@ def _flight_url(row, currency, ret_row=None, adults=1, children=0, cabin="econom
 
 def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
           cabin="economy", adults=1, children=0, stops=None, sort="cheapest",
-          retries=4, cache_ttl=3600, page_fallback=True, filters=None, rpc_first=False):
+          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False,
+          quick=False):
     """Cheapest-first list of itinerary dicts.
 
     ret=None -> one-way; ret='YYYY-MM-DD' -> round-trip (each row gets 'outbound'
     + 'return' sub-dicts and the round-trip TOTAL as 'price'). dep/arr may be
     comma-separated for multi-airport. Results cached on disk for cache_ttl s.
 
-    The public results page (gf_page.py) is the default transport for one-way
-    and return searches. The fli RPC is still used when filters need it, or when
-    rpc_first=True, and as a fallback if the page has no rows. Page rows carry
-    source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
+    Order (since 28 Dec 2026): Google's results page in a real browser (gf_browser.py), then the plain page
+    (gf_page.py), then the old internal endpoint through fli. quick=True (scans of many dates or places): the
+    plain page first, and the browser only when it lists fewer than 5 flights; it can miss a cheaper fare. When the
+    page has answered, the old endpoint is asked once, for extra flights. use_page=False: old endpoint only.
+    Rows carry source='page' (the shorter list) or 'rpc' (the old endpoint answered too), 'page_note', and
+    'incomplete' when some outbound flights could not be read.
+    page_cheapest_only: the caller needs only the cheapest return fare; reads fewer pages.
+    rpc_first (--rpc): ask the old endpoint up to `retries` times for its longer list, not once.
 
     Returns [] ONLY when Google answered and listed nothing. Raises SearchBackendError when Google
     faulted, and its subclass SearchUnavailable when the search did not complete (offline, HTTP
@@ -244,11 +249,9 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     check_dates(date, ret)
     check_party(adults, children)
     dep, arr = ",".join(airports(dep)), ",".join(airports(arr))
-    key = ("flights3", dep, arr, date, ret, currency, max_hours, cabin, adults,
+    key = ("flights6", page_cheapest_only, rpc_first, quick, dep, arr, date, ret, currency, max_hours, cabin, adults,
            children, stops, sort, tuple(sorted((filters or {}).items())))
     fkw, time_r = build_filters(filters)
-    if fkw or time_r:
-        page_fallback = False  # the page transport cannot prove these filters
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
         return hit
@@ -269,27 +272,28 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     except ValueError as e:  # pydantic: same origin and destination, a date fli refuses...
         errs = e.errors() if hasattr(e, "errors") else []
         raise InputError("; ".join(x["msg"].replace("Value error, ", "") for x in errs) or str(e)) from None
-    res = None
-    source = "rpc"
-    backend_err = None  # last HTTP-200 gRPC envelope or failed request, if any
-    page_tried = False
-    # The public page is the default: the fli RPC needs a browser-signed header since 2026-08.
-    if page_fallback and children == 0 and not rpc_first:
-        page_tried = True
-        res = _page_fallback(dep, arr, date, ret=ret, currency=currency, adults=adults,
-                             cabin=cabin, stops=stops, top_n=5)
-        if res:
-            source = "page"
-    if res is None and page_fallback and children == 0 and _rpc_tripped():
-        # Circuit breaker: the RPC faulted within the last _TRIP_S seconds. Incidents
-        # hit every route at once, so skip the ~30 s retry/backoff and go to the page.
+    res, page_note, incomplete, backend_err = None, None, False, None
+    if use_page:
+        res, page_note, incomplete = _read_page(
+            dep, arr, date, ret=ret, currency=currency, adults=adults, children=children, cabin=cabin, stops=stops,
+            max_hours=max_hours, filters=filters, cheapest_only=page_cheapest_only, quick=quick)
+    source = "page"
+    if res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
+        import gf_page
+        if time.time() < gf_page._refused_until[0]:  # Google said stop while the page was read
+            retries = 0
+        elif not rpc_first:  # --rpc keeps all the retries
+            retries = 0 if page_cheapest_only or _rpc_tripped() else 1
+    elif rpc_first:
+        pass
+    elif use_page and _rpc_tripped():
         retries = 1
-    for attempt in range(retries if res is None else 0):
+    for attempt in range(retries):
         throttle()  # process-wide pacing so batch loops don't trip the limiter
         try:
-            res = SearchFlights().search(flt, currency=currency)
-            if res:
-                backend_err = None
+            more = SearchFlights().search(flt, currency=currency)
+            if more:
+                res, source, backend_err = _merge(res, more), "rpc", None
                 pace_ok()
                 break
             if isinstance(backend_err, SearchUnavailable):
@@ -301,44 +305,41 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             _RPC_FAULT_AT[0] = time.time()
             pace_fault()
             if not e.retryable:
-                break  # request error — retrying will fail identically
+                break  # request error: retrying will fail identically
         except Exception as e:  # HTTP failure, no network, or an answer fli cannot parse
             backend_err = SearchUnavailable(e)
             pace_fault()
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
-    source = "page" if res is not None else "rpc"
-    if not res and backend_err is not None and page_fallback and children == 0 and not page_tried:
-        # RPC is in a gRPC-13 incident (or unreachable). The public results page is a separate
-        # Google surface that kept serving during the 2026-11-05 incident and now also carries
-        # round-trip rows (via pinned outbound pages).
-        res = _page_fallback(dep, arr, date, ret=ret, currency=currency, adults=adults,
-                             cabin=cabin, stops=stops, top_n=5)
-        if res:
-            source = "page"
-            backend_err = None
     if not res:
-        if backend_err is not None:
+        if res is None and backend_err is not None:
             # Never let a backend fault masquerade as "no flights on this route".
+            if page_note:
+                backend_err.args = (f"{backend_err} Results page: {page_note}.",)
             raise backend_err
         return []
 
+    page_info = {}
+    if source == "page":
+        page_info = {**({"page_note": page_note} if page_note else {}), **({"incomplete": True} if incomplete else {}),
+                     **({"browser": True} if (page_note or "").startswith(_IN_BROWSER) else {})}
     book = _gflights_url(dep, arr, date, ret)
     rows = []
     for item in res:
         if ret:
-            # round-trip: tuple (outbound, return); total price on each leg
+            # round-trip: tuple (outbound, return). The outbound's own price is the cheapest total WITH it;
+            # only the return row's price is the total for this exact pair.
             lrs = list(item)
-            prices = [lr.price for lr in lrs if lr.price is not None]
-            if not prices:
+            total = lrs[-1].price
+            if total is None:
                 continue
-            total = prices[0]
             ob, rb = _leg_summary(lrs[0]), _leg_summary(lrs[1]) if len(lrs) > 1 else None
             dur = lrs[0].duration + (lrs[1].duration if len(lrs) > 1 else 0)
             if max_hours is not None and dur > max_hours * 60:
                 continue
             rows.append({"price": total, "outbound": ob, "return": rb,
                          "dur_min": dur, "book_url": book, "source": source,
+                         **page_info,
                          "flight_url": _flight_url(ob, currency, rb, adults, children, cabin)})
         else:
             r = item
@@ -346,14 +347,16 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
                 continue
             if max_hours is not None and r.duration > max_hours * 60:
                 continue
-            row = {"price": r.price, **_leg_summary(r), "book_url": book, "source": source}
+            row = {"price": r.price, **_leg_summary(r), "book_url": book, "source": source, **page_info}
             row["flight_url"] = _flight_url(row, currency, None, adults, children, cabin)
             rows.append(row)
-    if source == "page" and stops is not None:
+    if stops is not None:
         # The page URL carries no reliable stop filter (verified): filter locally.
         cap = _STOP_CAP.get(stops)
         if cap is not None:
-            rows = [x for x in rows if x["stops"] <= cap]
+            rows = [x for x in rows if all(d["stops"] <= cap for d in (x.get("outbound") or x, x.get("return")) if d)]
+    if source == "page" and ret and not rows:  # only part of the flights was read: that proves nothing
+        raise SearchUnavailable(RuntimeError("no return trip on the results page fits the filters"))
     rows.sort(key=lambda x: x["price"])
     if (filters or {}).get("bags") and not ret:
         # Google only honours checked bags where it has fee data (LAS-LAX yes; many routes
@@ -361,11 +364,12 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         nf = {k: v for k, v in filters.items() if k != "bags"}
         base = fares(dep, arr, date, currency=currency, max_hours=max_hours, cabin=cabin,
                      adults=adults, children=children, stops=stops, sort=sort,
-                     cache_ttl=cache_ttl, filters=nf or None)
+                     cache_ttl=cache_ttl, filters=nf or None, use_page=use_page, quick=quick)
         if [x["price"] for x in base[:15]] == [x["price"] for x in rows[:15]]:
             for x in rows:
                 x["bags_ignored"] = True
-    cache_set(key, rows)
+    if not page_info.get("incomplete"):
+        cache_set(key, rows)
     return rows
 
 
@@ -378,16 +382,66 @@ def _rpc_tripped():
     return time.time() - _RPC_FAULT_AT[0] < _TRIP_S
 
 
-def _page_fallback(dep, arr, date, ret=None, **kw):
-    try:
-        from gf_page import search_page
-    except Exception:
-        return None
-    try:
-        rows = search_page(dep, arr, date, ret=ret, **kw)
-    except Exception:
-        return None
-    return rows or None
+def _merge(page, rpc):
+    """The old endpoint's list plus the page's list. For a flight in both, the page's price wins: on
+    28 Dec 2026 the old endpoint asked too much for two connecting trips that the page had right."""
+    def key(item):
+        return tuple((x.airline.name, x.flight_number, x.departure_datetime)
+                     for f in (item if isinstance(item, tuple) else (item,)) for x in f.legs)
+    return list({**{key(i): i for i in rpc}, **{key(i): i for i in page or []}}.values())
+
+
+_FEW = 5  # a plain page with fewer flights was often sent before Google had finished
+_IN_BROWSER = "read in a browser"
+
+
+def _read_page(dep, arr, date, ret=None, quick=False, **kw):
+    """(rows, note, incomplete) from Google's results page. The browser waits for Google's full list: on 28 Dec
+    2026 the plain page missed the cheapest fare on 7 of 18 searches (SIN-CDG 668, browser 619). So the
+    browser is first, and the plain page is used when it fails. quick: the plain page first, and the
+    browser only when that lists fewer than _FEW flights. rows None = not known, and the note says why.
+    [] = the browser's answer lists nothing. FTP_FLIGHT_BROWSER=off skips the browser."""
+    import gf_page as gp
+    off = os.environ.get("FTP_FLIGHT_BROWSER", "").strip().lower() == "off"
+    why, short, empty = [], None, False  # short: the plain page's rows, when there are few
+    for browser in (False,) if off else (False, True) if quick else (True, False):
+        stats = {}
+        try:
+            rows = gp.search_page(dep, arr, date, ret=ret, stats=stats, browser=browser, **kw)
+        except gp.Refused as e:  # Google said stop: do not try the other ways in
+            if short is None:
+                raise SearchUnavailable(e) from None
+            why.append(str(e)[:120])
+            break
+        except Exception as e:
+            why.append(str(e)[:120] or type(e).__name__)
+            continue
+        if not rows:
+            if browser:
+                empty = True
+            elif not empty:
+                why.append("no flights listed")
+            continue
+        note = [_IN_BROWSER] if browser else []
+        if "checked" in stats:
+            note.append(f"return flights read for {stats['checked']} of {stats['outbounds']} outbound flights, "
+                        "cheapest first")
+            if stats["failed"]:
+                note.append(f"{stats['failed']} could not be read, so a cheaper fare may be missing")
+        failed = bool(stats.get("failed"))
+        if browser:
+            return rows, "; ".join(note), failed
+        if stats.get("listed", 0) >= _FEW:
+            if why:
+                note.append(f"the browser check failed, so a cheaper fare may be missing: {why[-1]}")
+            return rows, "; ".join(note) or None, failed
+        short = rows, "; ".join(note) or None, failed
+    if short is None:
+        return [] if empty else None, "; ".join(why), False
+    rows, note, incomplete = short
+    if why:
+        note = "; ".join(filter(None, (note, f"few flights listed, and the browser check failed: {why[-1]}")))
+    return rows, note, incomplete or bool(why)
 
 
 def fares_flex(dep, arr, date, *, flex=3, **kw):
@@ -404,7 +458,7 @@ def fares_flex(dep, arr, date, *, flex=3, **kw):
         if off < 0 and (base + timedelta(days=off)).date() < datetime.now().date():
             continue
         d = (base + timedelta(days=off)).strftime("%Y-%m-%d")
-        kw2 = dict(kw)
+        kw2 = dict(kw, page_cheapest_only=True, quick=True)
         if ret_base:
             kw2["ret"] = (ret_base + timedelta(days=off)).strftime("%Y-%m-%d")
         try:
@@ -485,7 +539,7 @@ def _main(argv):
     ap.add_argument("--insight", action="store_true",
                     help="add Google's low/typical/high price level (+1 page GET)")
     ap.add_argument("--history", action="store_true", help="with --insight: price history line")
-    ap.add_argument("--rpc", action="store_true", help="try the fli RPC first for deeper one-way results")
+    ap.add_argument("--rpc", action="store_true", help="ask Google's old endpoint up to 4 times for a longer list (slower; it often fails)")
     g = ap.add_argument_group("Google-side filters (fli native)")
     g.add_argument("--carry-on", action="store_true", help="price includes 1 carry-on (fees added)")
     g.add_argument("--bags", type=int, default=0, help="checked bags; Google adds fees to price")
@@ -572,6 +626,7 @@ def _run(a, cur, common):
         if a.json:
             print(json.dumps({"route": f"{a.dep}->{a.arr}", "flex": a.flex,
                               "by_price": [{"date": d, "price": p} for d, p, _ in scan],
+                              "partial_days": [d for d, _, r in scan if r.get("source") == "page" and not r.get("browser")],
                               "failed_days": fares_flex.failed},
                              ensure_ascii=False)); return 0 if scan else 1
         print(f"{a.dep}->{a.arr} flex ±{a.flex}d around {a.date}  ({cur}, cheapest day first)")
@@ -579,6 +634,8 @@ def _run(a, cur, common):
             star = "  ⭐cheapest" if (d, p, r) == scan[0] else ""
             print(f"  {d}  {cur} {int(p):>6}  ({_hm(r['dur_min'])}, "
                   f"{(r.get('outbound') or r).get('airlines', '')}){star}")
+        if any(r.get("source") == "page" and not r.get("browser") for _, _, r in scan):
+            print("ℹ️ Read from Google's thin results page, which lists fewer flights: a cheaper fare may be missing")
         if fares_flex.failed:
             print(f"⚠️ no answer from Google for {', '.join(fares_flex.failed)}: a cheaper day may be missing")
         return 0
@@ -591,7 +648,7 @@ def _run(a, cur, common):
         try:
             from gf_page import price_insight, insight_line, history_line
             ins = price_insight(a.dep, a.arr, a.date, a.ret, currency=cur, adults=a.adults,
-                                cabin=a.cabin, cache_ttl=0 if a.no_cache else 3600)
+                                children=a.children, cabin=a.cabin, cache_ttl=0 if a.no_cache else 3600)
         except Exception as e:  # never let the insight sink the fares
             ins = {"error": f"{type(e).__name__}: {e}"[:120]}
 
@@ -606,8 +663,11 @@ def _run(a, cur, common):
         print("⚠️ BAGS IGNORED: Google has no checked-bag data on this route - prices EXCLUDE the bag. "
               f"Bag fee per flight: python3 scripts/kiwi.py {a.dep} {a.arr} {a.date} --bags 1 --currency {cur}")
     if rows[0].get("source") == "page":
-        print("ℹ️ Rows read from Google's public results page (fewer itineraries than the old RPC). "
-              "Add --rpc to try the deeper RPC path.")
+        plain = "" if rows[0].get("browser") else ", which lists fewer flights"
+        print(f"ℹ️ Read from Google's {'plain ' if plain else ''}results page{plain}. For more sources: "
+              f"python3 scripts/best_fares.py {a.dep} {a.arr} {a.date}{' ' + a.ret if a.ret else ''} --currency {cur}")
+        if rows[0].get("page_note"):
+            print(f"ℹ️ {rows[0]['page_note']}")
     if a.insight:
         print(insight_line(ins))
         if a.history and ins and "error" not in ins:

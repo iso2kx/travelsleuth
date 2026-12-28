@@ -39,6 +39,7 @@ jobs:
           python test_fuzz_parsers.py
           python test_architecture.py
           python browser.py --selftest
+          python gf_browser.py --selftest
           python hotel_compare.py --selftest
           python hotel_reviews.py --selftest
           python hotel_watch.py --selftest

@@ -21,6 +21,7 @@ TMP = tempfile.mkdtemp()
 os.environ["FTP_SETTINGS"] = os.path.join(TMP, "settings.json")
 os.environ["FTP_NO_SETUP"] = "1"
 os.environ["FTP_MIN_GAP_S"] = "0"
+os.environ["FTP_FLIGHT_BROWSER"] = "off"
 for _k in ("FTP_CURRENCY", "FTP_COUNTRY", "FTP_SITE", "FTP_ADULTS", "FTP_CHILDREN", "FTP_CDP_URL"):
     os.environ.pop(_k, None)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -278,8 +279,9 @@ def test_offline_is_not_an_empty_route():
     class Empty:
         def search(self, *a, **k):
             return None
-    with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None):
-        assert F.fares("JFK", "LHR", IN, cache_ttl=0, page_fallback=False, rpc_first=True) == []  # Google answered: really empty
+    with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None), \
+            patched(gf_page, read_page=lambda *a, **k: {"flights": []}):
+        assert F.fares("JFK", "LHR", IN, cache_ttl=0) == []  # Google answered: really empty
 
 
 def test_flex_keeps_the_good_days():
@@ -555,11 +557,100 @@ def test_checkin_window():
 def test_geocoder():
     import hotel_verify as V
     assert V._geocode("38.7139, -9.1394") == (38.7139, -9.1394)
-    with patched(V.time, sleep=lambda s: None):
-        with patched(V, _http_json=_offline):
-            assert V._geocode("Rossio, Lisbon") is None
-        with patched(V, _http_json=lambda *a, **k: [{"lat": "38.7", "lon": "-9.1"}]):
-            assert V._geocode("Rossio, Lisbon") == (38.7, -9.1)  # one network error is not remembered
+    err = io.StringIO()
+    with _osm(None), contextlib.redirect_stderr(err):
+        assert V._geocode("Rossio, Lisbon") is None
+    assert "did not complete" in err.getvalue(), err.getvalue()
+    with _osm({"Rossio, Lisbon": [("Rossio", 38.7, -9.1)]}):
+        assert V._geocode("Rossio, Lisbon") == (38.7, -9.1)
+
+
+def test_place_search_cache():
+    """An answer is remembered, also an empty one; a network error is not."""
+    import geo
+    kept = {}
+    with _osm(None) as web, patched(geo, cache_get=lambda k, ttl=0: kept.get(k), cache_set=kept.__setitem__):
+        raises(geo.GeoUnavailable, geo.nominatim, "Rossio")
+        assert not kept
+        web.places = {"Rossio": [("Rossio", 38.7, -9.1)]}
+        assert geo.nominatim("Rossio")[0]["lat"] == 38.7 and geo.nominatim("Atlantis") == []
+        web.places = None
+        assert geo.nominatim("Rossio")[0]["lat"] == 38.7 and geo.nominatim("Atlantis") == []
+
+
+class _Osm:
+    """Fake OpenStreetMap place search: {query: [(name, lat, lon), ...]}; places=None = no network."""
+    def __init__(self, places):
+        self.places, self.asked = places, []
+
+    def __call__(self, req, timeout=0):
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["q"][0]
+        self.asked.append(q)
+        if self.places is None:
+            raise OSError("no network")
+        return io.BytesIO(json.dumps([{"name": n, "lat": str(a), "lon": str(b), "display_name": n}
+                                      for n, a, b in self.places.get(q, [])]).encode())
+
+
+@contextlib.contextmanager
+def _osm(places):
+    import geo
+    web = _Osm(places)
+    with patched(geo.urllib.request, urlopen=web), patched(geo.time, sleep=lambda s: None), \
+            patched(geo, cache_get=lambda *a, **k: None, cache_set=lambda *a, **k: None):
+        yield web
+
+
+_SG, _NY = ("Singapore", 1.35, 103.82), ("Times Square", 40.758, -73.985)
+
+
+def test_place_lookup_stays_in_the_city():
+    import geo
+    with _osm({"Singapore": [_SG], "Times Square": [_NY]}):
+        assert geo.resolve("Singapore", "Times Square") is None  # New York is not an answer
+    local = ("Times Square Cafe", 1.30, 103.85)
+    with _osm({"Singapore": [_SG], "Times Square": [_NY, local]}):
+        assert geo.resolve("Singapore", "Times Square")["name"] == local[0]  # the bare name may find it in the city
+    with _osm({"Orchard, Singapore": [("Orchard", 1.304, 103.832)], "Singapore": [_SG]}):
+        assert geo.resolve("Singapore", "Orchard")["lat"] == 1.304
+    with _osm({"Times Square": [_NY]}):  # the city is unknown: the bare name proves nothing
+        assert geo.resolve("Nowhere", "Times Square") is None
+
+
+def test_failed_place_lookup_is_not_not_found():
+    import area_search as A
+    import geo
+    with _osm(None):
+        raises(geo.GeoUnavailable, geo.resolve, "Singapore", "Orchard")
+
+    def no_poi(*a):
+        raise SystemExit("no area POI")
+    for places, want in ((None, "did not complete"), ({"Singapore": [_SG]}, "lists no 'Orchard' in Singapore")):
+        with _osm(places), patched(A.HV, _port=lambda p: 1), patched(A.TV, resolve_poi=no_poi, PORT=None):
+            try:
+                A.resolve_place("Singapore", "Orchard")
+                raise AssertionError("must raise")
+            except RuntimeError as e:
+                assert want in str(e) and "--near" in str(e), e
+
+
+def test_tripcom_place_stays_in_the_city():
+    import tripcom_value as T
+
+    def hit(name, lat, lon):
+        return {"keyword": {"keywordContentInfo": {"tripType": "LM", "keywordId": 7, "keyword": name, "coordinateItemList": [
+            {"coordinateType": "NORMAL", "latitude": lat, "longitude": lon}]}}}
+
+    def run(places, *answers):
+        left = [json.dumps({"data": {"mainKeywordList": {"keywords": a}}}) for a in answers]
+        with _osm(places), patched(T, _tab=lambda: ({"id": "1"}, lambda *a: None), _close=lambda t: None,
+                                   _ev=lambda cdp, js: left.pop(0)):
+            return T.resolve_poi("Times Square", "Singapore")
+    ny, sg = hit(*_NY), hit("Times Square SG", 1.30, 103.85)
+    raises(SystemExit, run, {"Singapore": [_SG]}, [ny], [ny])
+    assert run({"Singapore": [_SG]}, [ny], [ny, sg])[3] == "Times Square SG"
+    assert run(None, [sg])[3] == "Times Square SG"  # OpenStreetMap is down: the answer for "place, city" is still used
 
 
 def _frame(data, first):
@@ -1123,6 +1214,436 @@ def test_gf_page_round_trip_token():
     assert [v for f, v, _ in fs if f == 8] == [1, 1, 2]
     one = fields(base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LHR", IN) + "=="))
     assert sum(1 for f, _, _ in one if f == 3) == 1 and [v for f, v, _ in one if f == 19] == [2]
+
+
+def _flight(code, num, dep, arr, day, price, stops=0):
+    from datetime import datetime
+    from fli.models import Airline, Airport, FlightLeg, FlightResult
+    t = datetime.fromisoformat(day + "T08:00:00")
+    leg = FlightLeg(airline=getattr(Airline, code), flight_number=num, departure_airport=getattr(Airport, dep),
+                    arrival_airport=getattr(Airport, arr), departure_datetime=t,
+                    arrival_datetime=t + timedelta(hours=5), duration=300)
+    return FlightResult(legs=[leg], price=price, duration=300, stops=stops)
+
+
+def _rt_fares(outs=None, backs=None, rpc=None, **kw):
+    """fares() for a return trip. `rpc`: pairs from the main endpoint; None = it faults and the page is read.
+    `backs`: outbound flight number -> its return page (rows or an exception). Returns (rows or error, asked)."""
+    import flight_prices as F
+    import gf_page as GP
+    asked = []
+
+    class Rpc:
+        def search(self, *a, **k):
+            if rpc is None:
+                raise _common.SearchBackendError(13, 94)
+            return rpc
+
+    def page(dep, arr, day, ret=None, *, selected=None, **k):
+        if selected is None:
+            return {"flights": list(outs)}
+        num = selected.legs[0].flight_number
+        asked.append(num)
+        if isinstance(backs[num], Exception):
+            raise backs[num]
+        return {"flights": list(backs[num])}
+    with patched(F, SearchFlights=Rpc, backoff=lambda *a, **k: 0, throttle=lambda *a, **k: None), \
+            patched(GP, read_page=page):
+        try:
+            return F.fares("JFK", "LAS", IN, ret=OUT, currency="USD", cache_ttl=0, **kw), asked
+        except _common.SearchBackendError as e:
+            return e, asked
+
+
+def _pairs(rows):
+    assert not isinstance(rows, Exception), rows
+    return [(r["outbound"]["flight_numbers"][0], r["return"]["flight_numbers"][0], r["price"]) for r in rows]
+
+
+def test_return_price_belongs_to_the_pair():
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    cheap, dear, unknown = (_flight("B6", n, "LAS", "JFK", OUT, p) for n, p in (("348", 257.0), ("448", 572.0), ("9", None)))
+    want = [("B6411", "B6348", 257.0), ("B6411", "B6448", 572.0)]
+    rows, _ = _rt_fares(rpc=[(ob, dear), (ob, cheap), (ob, unknown)])  # no price for a pair: never the outbound's
+    assert _pairs(rows) == want and rows[0]["source"] == "rpc" and "page_note" not in rows[0], rows
+    rows, _ = _rt_fares([ob], {"411": [dear, cheap, unknown]})
+    assert _pairs(rows) == want and rows[0]["source"] == "page" and "1 of 1" in rows[0]["page_note"], rows
+
+
+def test_return_page_filters():
+    outs = [_flight("AA", "28", "JFK", "LAS", IN, 200.0, stops=1), _flight("B6", "411", "JFK", "LAS", IN, 257.0)]
+    backs = {"411": [_flight("B6", "348", "LAS", "JFK", OUT, 257.0), _flight("B6", "2", "LAS", "JFK", OUT, 240.0, stops=1)],
+             "28": [_flight("AA", "556", "LAS", "JFK", OUT, 200.0)]}
+    rows, asked = _rt_fares(outs, backs, stops="nonstop")
+    assert _pairs(rows) == [("B6411", "B6348", 257.0)] and asked == ["411"], (rows, asked)
+    rows, _ = _rt_fares(outs, backs, max_hours=10)
+    assert len(_pairs(rows)) == 3
+    for kw in ({"max_hours": 9}, {"max_hours": 4}):  # nothing fits on a thin page: unknown, not "no flights"
+        assert isinstance(_rt_fares(outs, backs, **kw)[0], _common.SearchBackendError)
+
+
+def test_return_page_never_guesses():
+    import gf_page as GP
+    outs = [_flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "28", "JFK", "LAS", IN, 260.0)]
+    good = [_flight("AA", "556", "LAS", "JFK", OUT, 352.0)]
+    rows, _ = _rt_fares(outs, {"411": GP.BotCheck("bot check"), "28": good})
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)] and "1 could not be read" in rows[0]["page_note"], rows
+    rows, _ = _rt_fares(outs, {"411": outs, "28": good})  # Google ignored the choice and listed outbounds again
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)], rows
+    for o, b in (([], {}), (outs, {"411": outs, "28": outs}), (outs, {"411": [], "28": []})):
+        assert isinstance(_rt_fares(o, b)[0], _common.SearchBackendError)
+    e, asked = _rt_fares(outs, {"411": GP.Refused("refused"), "28": good})
+    assert isinstance(e, _common.SearchBackendError) and "refused" in str(e) and asked == ["411"], (e, asked)
+
+
+def test_cheapest_only_reads_fewer_pages():
+    import fare_watch as W
+    import flight_prices as F
+    outs = [_flight("B6", str(n), "JFK", "LAS", IN, 250.0 + n) for n in range(1, 8)]
+    backs = {str(n): [_flight("AA", str(n), "LAS", "JFK", OUT, 250.0 + n)] for n in range(1, 8)}
+    rows, asked = _rt_fares(outs, backs)
+    assert len(rows) == 5 and len(asked) == 5 and "5 of 7" in rows[0]["page_note"]
+    rows, asked = _rt_fares(outs, backs, page_cheapest_only=True)
+    assert rows[0]["price"] == 251.0 and asked == ["1"], asked
+    backs["1"] = [_flight("AA", "1", "LAS", "JFK", OUT, 400.0)]  # the cheapest outbound has no cheap return left
+    rows, asked = _rt_fares(outs, backs, page_cheapest_only=True)
+    assert rows[0]["price"] == 252.0 and asked == ["1", "2"], asked
+    with patched(W, fares=lambda *a, **k: rows if k["page_cheapest_only"] else None):
+        assert W.check("JFK", "LAS", IN, OUT)["status"] == "ok"
+    with patched(W, fares=lambda *a, **k: [{**rows[0], "incomplete": True}]):
+        assert W.check("JFK", "LAS", IN, OUT)["status"] == "partial"  # unread flights must not look complete
+    seen = []
+    with patched(F, fares=lambda *a, **k: seen.append(k["page_cheapest_only"]) or rows):
+        F.fares_flex("JFK", "LAS", IN, flex=1, ret=OUT)
+    assert seen == [True] * 3
+
+
+def test_page_session_and_bot_check():
+    import curl_cffi.requests as R
+    import gf_page as GP
+    good = "AF_initDataCallback({key: 'ds:1', hash: '1', data:[1], sideChannel: {}});"
+    check = "<title>Verifying...</title> Verifying your request... Please wait while we verify your session."
+    made, naps = [], []
+
+    class Clock:
+        sleep = staticmethod(naps.append)
+        time = staticmethod(lambda: 1000.0)
+
+    def web(*answers):
+        answers = list(answers)
+
+        class Session:
+            def __init__(self, **k):
+                made.append(self)
+
+            def get(self, url, **k):
+                code, text, where = answers.pop(0)
+                return type("Reply", (), {"status_code": code, "text": text, "url": where})
+        Session.left = answers
+        return Session
+    ok, bot = (200, good, "u"), (200, check, "u")
+    with patched(GP, _session=[None], _refused_until=[0.0], time=Clock, throttle=lambda *a: None):
+        with patched(R, Session=web(ok, bot, ok, bot, bot, bot)):
+            assert GP._fetch_ds1("u")[1] == [1] and GP._fetch_ds1("u")[1] == [1]
+            assert len(made) == 2 and naps == [2]  # a good session is kept; a checked one is replaced after a pause
+            raises(GP.BotCheck, GP._fetch_ds1, "u")  # gives up after 3 tries
+    for refused in ((429, "", "u"), (200, "x", "https://www.google.com/sorry/index")):
+        S = web(refused, ok)
+        with patched(GP, _session=[None], _refused_until=[0.0], time=Clock, throttle=lambda *a: None), \
+                patched(R, Session=S):
+            raises(GP.Refused, GP._fetch_ds1, "u")
+            raises(GP.Refused, GP._fetch_ds1, "another route")
+            assert len(S.left) == 1  # Google said no: not asked again, not even for the next route
+
+
+def test_scans_mark_thin_results():
+    import discover as D
+    import flight_prices as F
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    thin, _ = _rt_fares([ob], {"411": [_flight("B6", "348", "LAS", "JFK", OUT, 257.0)]})
+    full = [{**thin[0], "source": "rpc"}]
+    for rows, partial in ((thin, True), (full, False)):
+        with patched(D, fares=lambda *a, **k: rows):
+            got = D.discover("JFK", IN, ret=OUT, dests=["LAS"], currency="USD")
+            assert [r["partial"] for r in got] == [partial], got
+            _, text, _ = run_main(D._main, ["JFK", IN, "--return", OUT, "--dests", "LAS", "--currency", "USD", "--quiet"])
+            assert ("thin results page" in text) is partial, text
+        with patched(F, fares=lambda *a, **k: rows):
+            args = ["JFK", "LAS", IN, OUT, "--flex", "1", "--currency", "USD"]
+            _, text, _ = run_main(F._main, args)
+            assert ("thin results page" in text) is partial, text
+            _, text, _ = run_main(F._main, args + ["--json"])
+            assert len(json.loads(text)["partial_days"]) == (3 if partial else 0), text
+
+
+def test_tfs_names_the_chosen_outbound():
+    import base64
+    import gf_page as GP
+    ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
+    plain, chosen = (base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LAS", IN, OUT, selected=s) + "==") for s in (None, ob))
+    assert b"411" in chosen and b"411" not in plain
+
+
+def test_order_page_browser_old_endpoint():
+    import flight_prices as F
+    import gf_page as GP
+    a, b = _flight("B6", "411", "JFK", "LAS", IN, 129.0), _flight("AA", "28", "JFK", "LAS", IN, 150.0)
+
+    def run(plain, browser=None, rpc=None, switch="on", **kw):
+        asked = []
+
+        def page(*x, browser=False, **k):
+            asked.append("browser" if browser else "plain")
+            got = now[browser]
+            if isinstance(got, Exception):
+                raise got
+            return {"flights": got}
+        now = {False: plain, True: browser}
+
+        class Rpc:
+            def search(self, *x, **k):
+                asked.append("rpc")
+                if rpc is None:
+                    raise _common.SearchBackendError(13, 94)
+                return rpc
+        os.environ["FTP_FLIGHT_BROWSER"] = switch
+        try:
+            with patched(F, SearchFlights=Rpc, backoff=lambda *x: 0, throttle=lambda *x: None, _RPC_FAULT_AT=[0.0]), \
+                    patched(GP, read_page=page):
+                return F.fares("JFK", "LAS", IN, currency="USD", cache_ttl=0, retries=2, **kw), asked
+        except _common.SearchBackendError as e:
+            return e, asked
+        finally:
+            os.environ["FTP_FLIGHT_BROWSER"] = "off"
+    many = [a] + [_flight("DL", str(n), "JFK", "LAS", IN, 200.0 + n) for n in range(1, 5)]
+    # one search: the browser's list first, because the plain page can miss the cheapest flights
+    rows, asked = run([b], many)
+    assert len(rows) == 5 and rows[0]["source"] == "page" and rows[0]["browser"] and asked == ["browser", "rpc"], (rows, asked)
+    rows, asked = run(many, GP.PageError("no browser here"), page_cheapest_only=True)
+    assert asked == ["browser", "plain"] and "no browser here" in rows[0]["page_note"], (rows, asked)
+    assert "incomplete" not in rows[0] and "browser" not in rows[0], rows
+    # a scan (quick): the plain page only, when it lists enough flights
+    assert run(many, page_cheapest_only=True, quick=True)[1] == ["plain"]
+    # a very short list can be a page sent too early: look in the browser, and keep the short list if that fails
+    rows, asked = run([b], [a, b], page_cheapest_only=True, quick=True)
+    assert rows[0]["price"] == 129.0 and asked == ["plain", "browser"] and "incomplete" not in rows[0], (rows, asked)
+    for err in (GP.PageError("no browser here"), GP.Refused("refused here")):
+        rows, _ = run([b], err, page_cheapest_only=True, quick=True)
+        assert rows[0]["price"] == 150.0 and rows[0]["incomplete"] and "here" in rows[0]["page_note"], rows
+    rows, asked = run([b], switch="off", page_cheapest_only=True)
+    assert rows[0]["price"] == 150.0 and asked == ["plain"] and "incomplete" not in rows[0], (rows, asked)
+    rows, asked = run(many, rpc_first=True, quick=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
+    assert rows[0]["price"] == 129.0 and asked == ["plain", "rpc", "rpc"], (rows, asked)
+    rows, asked = run([], [a], quick=True)
+    assert rows[0]["price"] == 129.0 and "browser" in rows[0]["page_note"] and asked[:2] == ["plain", "browser"], asked
+    assert run([], [])[0] == []  # the browser waited for Google's full answer: really empty
+    for err in (run([], switch="off")[0], run(GP.PageError("x"), GP.PageError("no browser here"))[0]):
+        assert isinstance(err, _common.SearchBackendError), err
+    assert "no browser here" in str(err)
+    rows, _ = run([a], rpc=[_flight("B6", "411", "JFK", "LAS", IN, 199.0), b])  # both answer: the page's price wins
+    assert [(r["price"], r["source"]) for r in rows] == [(129.0, "rpc"), (150.0, "rpc")], rows
+    err, asked = run(many, GP.Refused("refused"))
+    assert isinstance(err, _common.SearchBackendError) and asked == ["browser"], (err, asked)  # no other way in
+
+
+def test_return_lists_plain_first_then_browser():
+    import gf_page as GP
+    ob, rb = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("B6", "348", "LAS", "JFK", OUT, 257.0)
+    for plain, want in (([rb], [True, False]), ([], [True, False, True]), (GP.PageError("x"), [True, False, True])):
+        asked = []
+
+        def page(*a, selected=None, browser=False, **k):
+            asked.append(browser)
+            got = [ob] if selected is None else [rb] if browser else plain
+            if isinstance(got, Exception):
+                raise got
+            return {"flights": got}
+        with patched(GP, read_page=page):
+            pairs = GP.search_page("JFK", "LAS", IN, OUT, currency="USD", browser=True)
+        assert [p[1].price for p in pairs] == [257.0] and asked == want, (pairs, asked)
+
+
+def test_return_list_without_prices_is_not_a_good_read():
+    """28 Dec 2026: SIN-CDG showed 668, and the 609 trip was lost without a warning."""
+    import gf_page as GP
+    cheap, dear = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "28", "JFK", "LAS", IN, 352.0)
+    unpriced, priced = _flight("B6", "348", "LAS", "JFK", OUT, None), _flight("B6", "348", "LAS", "JFK", OUT, 257.0)
+    other = _flight("AA", "556", "LAS", "JFK", OUT, 352.0)
+    for in_browser, want, failed in ((priced, [257.0, 352.0], 0), (unpriced, [352.0], 1)):
+        def page(*a, selected=None, browser=False, **k):
+            if selected is None:
+                return {"flights": [cheap, dear]}
+            if selected.legs[0].flight_number == "28":
+                return {"flights": [other]}
+            return {"flights": [in_browser if browser else unpriced]}
+        stats = {}
+        with patched(GP, read_page=page):
+            pairs = GP.search_page("JFK", "LAS", IN, OUT, currency="USD", browser=True, stats=stats)
+        assert [p[1].price for p in pairs] == want and stats["failed"] == failed, (pairs, stats)
+
+
+def test_empty_answers_are_not_trusted():
+    import gf_browser as GB
+    import gf_page as GP
+    ob, rb = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "556", "LAS", "JFK", OUT, 352.0)
+
+    def answers(*lists):
+        left = list(lists)
+        return left, lambda texts: left.pop(0)
+    quiet = dict(_load=lambda *a: [], throttle=lambda *a: None, _no_browser=[0.0, ""],
+                 time=type("Clock", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 1000.0)}))
+    for lists, want, unused in (([[], [ob]], [ob], 0), ([[], []], [], 0), ([[ob], []], [ob], 1)):
+        left, decode = answers(*lists)
+        with patched(GP, _refused_until=[0.0]), patched(GB, flights_of=decode, **quiet):
+            assert GB.read("u") == want and len(left) == unused, lists
+    # Google priced a return trip with this flight, so an empty return list is a failed read, not "no returns"
+    outs = [ob, _flight("AA", "28", "JFK", "LAS", IN, 260.0)]
+    rows, _ = _rt_fares(outs, {"411": [], "28": [rb]})
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)] and rows[0]["incomplete"], rows
+    assert "1 could not be read" in rows[0]["page_note"], rows
+    # the same for the next leg of a multi-city trip
+    one = [_flight("B6", "7", "JFK", "LHR", IN, 632.0), _flight("AA", "100", "JFK", "LHR", IN, 774.0)]
+    two, stats = [_flight("AF", "6", "CDG", "JFK", OUT, 774.0)], {}
+    left = [one, [], two]
+    with patched(GB, read=lambda url: left.pop(0)):
+        got = GP.search_multi([("JFK", "LHR", IN), ("CDG", "JFK", OUT)], currency="USD", stats=stats)
+    assert len(got) == 1 and stats["failed"] == 1, (got, stats)
+
+
+def test_slow_answer_is_read_when_the_list_is_complete():
+    """Google can send the whole list in 3 s and close the connection after 45 s (28 Dec 2026)."""
+    import browser as B
+    import gf_browser as GB
+    import gf_page as GP
+    import hotel_verify as V
+
+    def run(*states):  # (requests, still open, text, ms since the last part); the last one stays
+        now, left, cur = [0.0], list(states), [None]
+
+        def ev(cdp, js):
+            if js == GB._TEXTS:
+                return json.dumps([cur[0][2]] if cur[0][2] else [])
+            cur[0] = left.pop(0) if len(left) > 1 else left[0]
+            n, still_open, text, quiet = cur[0]
+            return json.dumps(["https://www.google.com/travel/flights", "t", n, still_open, len(text), quiet])
+        clock = type("Clock", (), {"time": staticmethod(lambda: now[0]),
+                                   "sleep": staticmethod(lambda s: now.__setitem__(0, now[0] + s))})
+        sock = type("Sock", (), {"close": lambda self: None})()
+        with patched(B, port=lambda **k: 5), patched(GB, flights_of=lambda texts: [t for t in texts if "F" in t]), \
+                patched(V, _attach=lambda *a, **k: ({"id": "1"}, sock, lambda *a: {}), _close_tab=lambda *a: None, _ev=ev, time=clock):
+            return GB._load("u", 30), now[0]
+    texts, took = run((1, 1, "F", 100), (1, 1, "F", 9000))
+    assert texts == ["F"] and took < 2, (texts, took)  # complete, but never closed
+    assert run((1, 1, "F", 100), (1, 1, "FF", 100), (1, 0, "FFF", 0))[0] == ["FFF"]  # parts still come: wait
+    assert run((1, 1, "x", 9000), (1, 1, "x", 9500), (1, 0, "xF", 0))[0] == ["xF"]  # quiet, but no flights yet: wait
+    assert run((1, 1, "F", 100))[0] == ["F"]  # time is up: use the flights that came
+    assert run((1, 0, "x", 0))[0] == ["x"]  # finished without flights: read() decides
+    for state, want in (((0, 0, "", 0), "made no search"), ((1, 1, "", 9000), "did not finish"), ((1, 1, "x", 9000), "did not finish")):
+        try:
+            run(state)
+            raise AssertionError("an unfinished answer must not read as 'no flights'")
+        except GP.PageError as e:
+            assert want in str(e), e
+
+
+def test_only_our_own_browser_is_closed():
+    import browser as B
+    v = {"Browser": "x"}
+    for how, ours in (("started chrome.exe (empty profile, off-screen)", True), ("agent-browser", True),
+                      ("your setting", False), ("browser already on port 9222", False)):
+        later = []
+        with patched(B, find=lambda **k: ("http://127.0.0.1:5", how, v, None), _close_later=later.append):
+            assert B.port(quiet=True) == 5
+        assert later == ([how] if ours else []), (how, later)
+    # another script still has a page open in the same browser: leave it running
+    for pages, want in ((["about:blank"], ["close"]), (["about:blank", "https://www.google.com/travel/flights"], [])):
+        did = []
+        with patched(B, _pages=lambda base: pages, _send_close=lambda base: did.append("close"), _version=lambda *a, **k: None,
+                     time=type("Clock", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 1.0)})):
+            B._close("http://127.0.0.1:5")
+        assert did == want, (pages, did)
+
+
+def test_browser_that_does_not_answer_fails_fast():
+    import browser as B
+    import gf_browser as GB
+    import gf_page as GP
+    calls = []
+    with patched(B, _from_setting=lambda: "", _installed_chrome=lambda: "chrome", _launch=lambda e: (None, "no answer"),
+                 _agent_browser=lambda: calls.append("agent-browser")):
+        raises(B.NoBrowser, B.find, installed_first=True)
+    assert calls == []  # installed Chrome is there but does not work: do not wait for the next one
+
+    def port(**k):
+        calls.append("port")
+        raise B.NoBrowser("no answer")
+    with patched(B, port=port), patched(GB, _no_browser=[0.0, ""], throttle=lambda *a: None):
+        for _ in range(2):
+            raises(GP.PageError, GB.read, "u")
+    assert calls == ["port"]  # remembered: the next page of this search does not wait again
+
+
+def test_watch_keeps_browser_and_page_prices_apart():
+    import fare_watch as W
+    row = {"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}
+    for extra, want in (({}, "page"), ({"browser": True}, "browser")):
+        with patched(W, fares=lambda *a, **k: [{**row, **extra}]):
+            assert W.check("JFK", "LHR", IN)["source"] == want
+
+
+def test_filters_and_children_reach_the_page():
+    import base64
+    import gf_page as GP
+
+    def token(**k):
+        return base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LHR", IN, **k) + "==")
+    for f, want in (({"alliance": "star"}, b"STAR_ALLIANCE"), ({"airlines": "vs"}, b"VS"), ({"via": "DUB"}, b"DUB"),
+                    ({"bags": 1}, b"\x6a\x04\x10\x00\x18\x01"), ({"carry_on": True}, b"\x6a\x04\x10\x01\x18\x00"),
+                    ({"exclude_basic_economy": True}, b"\xc8\x01\x01"), ({"max_layover_h": 2}, b"\x90\x01\x78")):
+        assert want in token(filters=f) and want not in token(), f
+    assert token(children=2).count(b"\x40\x02") == 2
+    ba, vs = _flight("BA", "112", "JFK", "LHR", IN, 388.0), _flight("VS", "4", "JFK", "LHR", IN, 300.0)  # 08:00 -> 13:00
+    seen = []
+    with patched(GP, read_page=lambda *a, **k: seen.append(k) or {"flights": [ba, vs]}):
+        for f, want in (({"exclude_airlines": "BA"}, ["4"]), ({"price_cap": 350}, ["4"]), ({"depart_after": 9}, []),
+                        ({"depart_after": 8, "arrive_before": 13}, ["112", "4"]), ({"arrive_before": 12}, [])):
+            got = GP.search_page("JFK", "LHR", IN, filters=f, children=1, currency="USD")
+            assert [x.legs[0].flight_number for x in got] == want, (f, got)
+    assert all(k["children"] == 1 and k["filters"] for k in seen)
+    assert GP.passes(vs, {"depart_after": 9}, first_leg=False)  # the time window is for the outbound flight
+
+
+def test_multicity_total_is_the_last_legs():
+    import gf_browser as GB
+    import gf_page as GP
+    import multicity_prices as M
+    legs = [("JFK", "LHR", IN), ("CDG", "JFK", OUT)]
+    one = [_flight("B6", "7", "JFK", "LHR", IN, 632.0), _flight("AA", "100", "JFK", "LHR", IN, 774.0)]
+    two = [_flight("AA", "43", "CDG", "JFK", OUT, 901.0), _flight("AF", "6", "CDG", "JFK", OUT, 632.0)]
+
+    class Rpc:
+        def search(self, *a, **k):
+            return [(one[0], two[0])]
+
+    def run(*answers):
+        answers = list(answers)
+
+        def read(url):
+            got = answers.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        with patched(GB, read=read), patched(M, SearchFlights=Rpc, throttle=lambda: None):
+            return [(t, [x.legs[0].flight_number for x in f]) for t, f in M.itineraries(legs, currency="USD")]
+    os.environ["FTP_FLIGHT_BROWSER"] = "on"
+    try:
+        got = run(one, two, GP.PageError("x"))
+        assert got == [(632.0, ["7", "6"]), (901.0, ["7", "43"])] and "1 could not be read" in M.multicity.note, got
+        assert run(one, one, two)[0] == (632.0, ["100", "6"])  # leg-1 flights listed again are not leg-2 flights
+        assert run(GP.PageError("no browser")) == [(901.0, ["7", "43"])]  # old endpoint: also the last leg's price
+        raises(_common.SearchBackendError, run, GP.Refused("refused"))
+    finally:
+        os.environ["FTP_FLIGHT_BROWSER"] = "off"
 
 
 def test_multicity_falls_back_to_separate_tickets():
