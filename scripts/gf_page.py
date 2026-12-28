@@ -337,7 +337,7 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
     price is the total for that exact pair. So the pair's price is always the return row's price.
 
     Reads 1 page + 1 for each of the `top_n` cheapest outbound flights. `cheapest_only` stops as soon as no
-    later outbound can be cheaper (usually after 1). `stats` (a dict) receives outbounds / checked / failed.
+    later outbound can be cheaper (usually after 1). `stats` (a dict) receives listed / outbounds / checked / failed.
     Raises PageError when nothing could be proven; never returns a guess.
     """
     currency = normalize_currency(currency)
@@ -349,9 +349,12 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
         return (f.price is not None and passes(f, filters, first_leg) and (cap is None or f.stops <= cap)
                 and (max_hours is None or f.duration <= max_hours * 60))
 
+    first = read_page(dep, arr, date, ret, **kw)["flights"]
+    if stats is not None:
+        stats["listed"] = len(first)
     if ret is None:
-        return list(filter(fits, read_page(dep, arr, date, **kw)["flights"]))
-    outs = sorted(filter(fits, read_page(dep, arr, date, ret, **kw)["flights"]), key=lambda f: f.price)
+        return list(filter(fits, first))
+    outs = sorted(filter(fits, first), key=lambda f: f.price)
     if not outs:
         raise PageError("the results page lists no outbound flight that fits")
     pairs, err, attempts, checked, failed = [], None, 3, 0, 0

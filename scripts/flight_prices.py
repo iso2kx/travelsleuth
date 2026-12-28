@@ -276,10 +276,14 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             dep, arr, date, ret=ret, currency=currency, adults=adults, children=children, cabin=cabin, stops=stops,
             max_hours=max_hours, filters=filters, cheapest_only=page_cheapest_only)
     source = "page"
-    if rpc_first:
-        pass  # --rpc: all the retries, also when the page has answered
-    elif res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
-        retries = 0 if page_cheapest_only or incomplete or _rpc_tripped() else 1
+    if res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
+        import gf_page
+        if time.time() < gf_page._refused_until[0]:  # Google said stop while the page was read
+            retries = 0
+        elif not rpc_first:  # --rpc keeps all the retries
+            retries = 0 if page_cheapest_only or _rpc_tripped() else 1
+    elif rpc_first:
+        pass
     elif use_page and _rpc_tripped():
         retries = 1
     for attempt in range(retries):
@@ -384,12 +388,16 @@ def _merge(page, rpc):
     return list({**{key(i): i for i in rpc}, **{key(i): i for i in page or []}}.values())
 
 
+_FEW = 5  # the plain page listed 1 outbound flight for SIN-SPU on 28 Dec 2026; the browser got 13, and a lower fare
+
+
 def _read_page(dep, arr, date, ret=None, **kw):
     """(rows, note, incomplete) from Google's results page: the plain page first, then the same page in a
-    real browser. rows None = not known, and the note says why. [] = the browser's answer lists nothing.
+    real browser when the plain page lists fewer than _FEW flights. rows None = not known, and the note says
+    why. [] = the browser's answer lists nothing.
     FTP_FLIGHT_BROWSER=off skips the browser."""
     import gf_page as gp
-    why = []
+    why, short = [], None  # short: the plain page's rows, when there are few
     for browser in (False, True):
         if browser and os.environ.get("FTP_FLIGHT_BROWSER", "").strip().lower() == "off":
             break
@@ -397,21 +405,34 @@ def _read_page(dep, arr, date, ret=None, **kw):
         try:
             rows = gp.search_page(dep, arr, date, ret=ret, stats=stats, browser=browser, **kw)
         except gp.Refused as e:  # Google said stop: do not try the other ways in
-            raise SearchUnavailable(e) from None
+            if short is None:
+                raise SearchUnavailable(e) from None
+            why.append(str(e)[:120])
+            break
         except Exception as e:
             why.append(str(e)[:120] or type(e).__name__)
             continue
         if not rows and not browser:  # the plain page is often sent before Google has found a flight
             why.append("no flights listed")
             continue
+        if not rows and short is not None:
+            break
         note = ["read in a browser"] if browser else []
-        if stats:
+        if "checked" in stats:
             note.append(f"return flights read for {stats['checked']} of {stats['outbounds']} outbound flights, "
                         "cheapest first")
             if stats["failed"]:
                 note.append(f"{stats['failed']} could not be read, so a cheaper fare may be missing")
-        return rows, "; ".join(note) or None, bool(stats.get("failed"))
-    return None, "; ".join(why), False
+        got = rows, "; ".join(note) or None, bool(stats.get("failed"))
+        if browser or stats.get("listed", 0) >= _FEW:
+            return got
+        short = got
+    if short is None:
+        return None, "; ".join(why), False
+    rows, note, incomplete = short
+    if why:
+        note = "; ".join(filter(None, (note, f"few flights listed, and the browser check failed: {why[-1]}")))
+    return rows, note, incomplete or bool(why)
 
 
 def fares_flex(dep, arr, date, *, flex=3, **kw):

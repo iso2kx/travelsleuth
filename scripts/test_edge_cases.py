@@ -1330,10 +1330,19 @@ def test_order_page_browser_old_endpoint():
             return e, asked
         finally:
             os.environ["FTP_FLIGHT_BROWSER"] = "off"
-    rows, asked = run([a])
-    assert [r["price"] for r in rows] == [129.0] and rows[0]["source"] == "page" and asked == ["plain", "rpc"], (rows, asked)
-    assert run([a], page_cheapest_only=True)[1] == ["plain"]
-    rows, asked = run([a], rpc_first=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
+    many = [a] + [_flight("DL", str(n), "JFK", "LAS", IN, 200.0 + n) for n in range(1, 5)]
+    rows, asked = run(many)
+    assert len(rows) == 5 and rows[0]["source"] == "page" and asked == ["plain", "rpc"], (rows, asked)
+    assert run(many, page_cheapest_only=True)[1] == ["plain"]
+    # a very short list can be a page sent too early: look in the browser, and keep the short list if that fails
+    rows, asked = run([b], [a, b], page_cheapest_only=True)
+    assert rows[0]["price"] == 129.0 and asked == ["plain", "browser"] and "incomplete" not in rows[0], (rows, asked)
+    for err in (GP.PageError("no browser here"), GP.Refused("refused here")):
+        rows, _ = run([b], err, page_cheapest_only=True)
+        assert rows[0]["price"] == 150.0 and rows[0]["incomplete"] and "here" in rows[0]["page_note"], rows
+    rows, asked = run([b], switch="off", page_cheapest_only=True)
+    assert rows[0]["price"] == 150.0 and asked == ["plain"] and "incomplete" not in rows[0], (rows, asked)
+    rows, asked = run(many, rpc_first=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
     assert rows[0]["price"] == 129.0 and asked == ["plain", "rpc", "rpc"], (rows, asked)
     rows, asked = run([], [a])
     assert rows[0]["price"] == 129.0 and "browser" in rows[0]["page_note"] and asked[:2] == ["plain", "browser"], asked
