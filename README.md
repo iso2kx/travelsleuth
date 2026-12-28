@@ -184,7 +184,9 @@ If the only match has extra words in the name, the watch stops and asks for the 
 ## Flights
 
 `best_fares.py` searches Google Flights and Wego together and merges results by flight number. By
-default it shows only fares sold by the airline itself.
+default it shows only fares sold by the airline itself. Source adapters live in
+`scripts/flight_providers.py`; Google Flights uses its public results page first, with the optional
+deeper fli RPC available through `--rpc`.
 
 ```bash
 python3 scripts/best_fares.py JFK LHR 2027-03-10
