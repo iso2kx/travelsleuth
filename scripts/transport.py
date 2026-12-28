@@ -20,6 +20,27 @@ class HttpPolicy:
     headers: dict[str, str] | None = None
 
 
+def request_bytes(url: str, *, policy: HttpPolicy | None = None, method: str = "GET",
+                  data: bytes | None = None, headers: dict[str, str] | None = None,
+                  source: str = "http") -> bytes:
+    """Raw response body; used for images and other binary payloads."""
+    p = policy or HttpPolicy()
+    h = {"User-Agent": UA, **(p.headers or {}), **(headers or {})}
+    last = None
+    for i in range(max(1, p.retries + 1)):
+        throttle()
+        try:
+            req = urllib.request.Request(url, data=data, headers=h, method=method)
+            with urllib.request.urlopen(req, timeout=p.timeout) as r:
+                return r.read()
+        except Exception as e:  # caller gets the last fault; no fake empty answer
+            last = e
+            if i < p.retries:
+                backoff(i)
+    raise ProviderError(source, f"request failed after {p.retries + 1} attempts: "
+                        f"{type(last).__name__}: {last}", retryable=True) from last
+
+
 def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "GET",
                  data: bytes | None = None, cache_key: tuple | None = None,
                  headers: dict[str, str] | None = None, source: str = "http") -> str:
@@ -28,23 +49,11 @@ def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "G
         hit = cache_get(cache_key, ttl=p.cache_ttl)
         if hit is not None:
             return hit
-    h = {"User-Agent": UA, **(p.headers or {}), **(headers or {})}
-    last = None
-    for i in range(max(1, p.retries + 1)):
-        throttle()
-        try:
-            req = urllib.request.Request(url, data=data, headers=h, method=method)
-            with urllib.request.urlopen(req, timeout=p.timeout) as r:
-                text = r.read().decode("utf-8", "replace")
-            if cache_key and p.cache_ttl:
-                cache_set(cache_key, text)
-            return text
-        except Exception as e:  # caller gets the last fault; no fake empty answer
-            last = e
-            if i < p.retries:
-                backoff(i)
-    raise ProviderError(source, f"request failed after {p.retries + 1} attempts: "
-                        f"{type(last).__name__}: {last}", retryable=True) from last
+    text = request_bytes(url, policy=p, method=method, data=data, headers=headers,
+                         source=source).decode("utf-8", "replace")
+    if cache_key and p.cache_ttl:
+        cache_set(cache_key, text)
+    return text
 
 
 def request_json(url: str, *, policy: HttpPolicy | None = None, **kw) -> Any:

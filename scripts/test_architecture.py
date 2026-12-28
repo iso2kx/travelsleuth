@@ -91,6 +91,39 @@ def test_provider_search_records_rows_in_the_envelope():
     assert env.rows[0]["total"] == 100.0
 
 
+def test_library_maps_rows_and_source_faults_to_models():
+    import library as L
+    row = {"key": ("AA1", "|", "AA2"), "best": 500.0, "best_source": "google", "stops": 1,
+           "depart": "08:00", "arrive": "20:00", "dur_min": 720, "airline": "AA",
+           "links": {"google": "https://x"}, "prices": {"google": 500.0}, "direct_best": (480.0, "google")}
+    f = L._flight_model(row, "USD")
+    assert f.source == "google" and f.price == 500.0 and f.flight_numbers == ["AA1", "AA2"]
+    assert f.book_url == "https://x" and f.direct
+    h = L._hotel_model({"name": "Hotel X", "price": 90.0, "rating": 4.2, "km": 0.5,
+                        "url": "u"}, "USD")
+    assert h.name == "Hotel X" and h.score == 4.2 and h.km == 0.5
+    s = L._sources_from_best_fares({"google": {"ok": True, "rows": 3, "note": "ok"},
+                                    "wego": {"ok": False, "error": "down"},
+                                    "kiwi": {"ok": True, "rows": 1, "note": "partial: x"}})
+    assert s["google"].ok and s["google"].count == 3 and not s["wego"].ok
+    assert s["wego"].error == "down" and s["kiwi"].partial
+
+
+def test_source_policy_gates_settings_source_on():
+    import settings as S
+    old = os.environ.get("FTP_SOURCE_WEGO")
+    os.environ["FTP_SOURCE_WEGO"] = "off"
+    try:
+        assert not S.source_on("wego")
+        os.environ["FTP_SOURCE_WEGO"] = "on"
+        assert S.source_on("wego")
+    finally:
+        if old is None:
+            os.environ.pop("FTP_SOURCE_WEGO", None)
+        else:
+            os.environ["FTP_SOURCE_WEGO"] = old
+
+
 def test_best_fares_dispatches_through_the_registry():
     import best_fares as BF
     assert BF.PROVIDERS is FP.REGISTRY

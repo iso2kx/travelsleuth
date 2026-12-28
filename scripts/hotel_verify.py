@@ -191,7 +191,9 @@ def _per_hotel(items, fn, port, workers=3):
 
         def get_cdp():
             if "cdp" not in box:
-                box["tab"], box["s"], box["cdp"] = _attach(port, fresh=True)
+                from browser_session import BrowserSession
+                box["sess"] = BrowserSession(port, fresh=True)
+                box["cdp"] = box["sess"].cdp
             return box["cdp"]
         try:
             for it in chunk:
@@ -202,9 +204,8 @@ def _per_hotel(items, fn, port, workers=3):
                     _dbg(f"{getattr(fn, '__name__', 'per-hotel step')} failed for {who!r}: "
                          f"{type(e).__name__}: {e}")
         finally:
-            if box.get("s"):
-                box["s"].close()
-                _close_tab(box["tab"]["id"], port)
+            if box.get("sess"):
+                box["sess"].close()
     n = max(1, min(workers, len(items)))
     chunks = [items[i::n] for i in range(n)]
     if n == 1:

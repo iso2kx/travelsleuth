@@ -266,7 +266,9 @@ def fill_party(a):
 
 
 def source_on(name):
-    return bool(load()["sources"].get(name, True))
+    """Whether a source may be queried: source_policy (env override + config)."""
+    from source_policy import enabled
+    return bool(enabled(name))
 
 
 def save(data):
