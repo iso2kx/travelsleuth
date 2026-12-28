@@ -1330,7 +1330,8 @@ _UA = "travelsleuth/1.0 (hotel_verify landmark distance)"
 def _http_json(url, timeout=12):
     return transport.request_json(
         url, source="osm",
-        policy=transport.HttpPolicy(retries=1, timeout=timeout, headers={"User-Agent": _UA}))
+        # no second try: the caller has a straight-line estimate to fall back on
+        policy=transport.HttpPolicy(retries=0, timeout=timeout, headers={"User-Agent": _UA}))
 
 
 def _geocode(query):

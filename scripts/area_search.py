@@ -178,12 +178,13 @@ _FNS = {"google": _source_google, "wego": _source_wego, "agoda": _source_agoda,
 
 
 def _run_source(src, *args, **kw):
-    """Dispatch one source through the Provider contract; -> (row dicts, error or None)."""
+    """Dispatch one source through the Provider contract; -> (row dicts, error or None).
+    An incomplete answer gives both: the hotels found, and the error."""
     prov = hotel_providers.source_provider(src, _FNS[src])
     try:
         rows = prov.search(*args, **kw)
     except ProviderError as e:
-        return [], e.message
+        return [r.as_dict() for r in e.rows], e.message
     return [r.as_dict() for r in rows], None
 
 

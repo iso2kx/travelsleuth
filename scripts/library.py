@@ -24,7 +24,8 @@ def _hotel_model(row, currency):
     """hotel_fares row -> repo-owned HotelRow."""
     return HotelRow(source=row.get("source") or "google_hotels", name=row.get("name", ""),
                     price=row.get("price"),
-                    currency=currency, score=row.get("rating"), km=row.get("km"),
+                    currency=currency, km=row.get("km"),
+                    score=row.get("score") if row.get("score") is not None else row.get("rating"),
                     url=row.get("url"), raw=dict(row))
 
 
@@ -60,7 +61,8 @@ def search_hotels(city: str, checkin: str, checkout: str, **kwargs):
     """One Google Hotels search; rows are HotelRow dicts."""
     from hotel_providers import GoogleHotels
     from provider_api import ProviderError
-    currency = kwargs.get("currency")
+    from settings import cur
+    currency = kwargs["currency"] = cur(kwargs.get("currency"))
     env = SearchEnvelope(query={"city": city, "checkin": checkin, "checkout": checkout},
                          currency=currency)
     try:
@@ -74,9 +76,10 @@ def search_hotels(city: str, checkin: str, checkout: str, **kwargs):
 
 
 def search_area(city: str, keyword: str, checkin: str, checkout: str, **kwargs):
-    """Area search across the merchant sources; rows are HotelRow dicts per source."""
+    """Area search across the merchant sources. Each source keeps its ok, error and count, so a
+    failed source does not look like an area without hotels; its rows are HotelRow dicts."""
     from area_search import search as _area_search
     res = _area_search(city, keyword, checkin, checkout, **kwargs)
-    model = {k: ([_hotel_model(r, res.get("currency")).as_dict() for r in v.get("rows", [])]
-                 if isinstance(v, dict) else v) for k, v in (res.get("sources") or {}).items()}
+    model = {k: {**v, "rows": [_hotel_model(r, res.get("currency")).as_dict() for r in v.get("rows", [])]}
+             for k, v in (res.get("sources") or {}).items()}
     return {**res, "sources": model}

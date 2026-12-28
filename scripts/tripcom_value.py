@@ -264,7 +264,7 @@ def photo_grid(hid, bases):
         try:
             raw = transport.request_bytes(
                 b + "_R_600_400_R5_D.jpg", source="tripcom_image",
-                policy=transport.HttpPolicy(retries=0, timeout=15, headers={
+                policy=transport.HttpPolicy(retries=0, timeout=15, min_gap=0, headers={
                     "User-Agent": "Mozilla/5.0", "Referer": "https://www.trip.com/"}))
             open(f, "wb").write(raw); files.append(f)
         except Exception:

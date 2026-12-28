@@ -44,6 +44,16 @@ class HttpPolicy:
     backend: str = "urllib"          # "urllib" | "curl_cffi" | "primp"
     impersonate: str | None = None   # e.g. "chrome"; ignored by the urllib backend
     params: dict[str, Any] | None = None
+    min_gap: float | None = None     # seconds between requests to the host; None = adaptive gap,
+    #                                  0 = not paced here (photos, or the caller paces)
+
+
+class HttpStatusError(OSError):
+    """An impersonating backend got an HTTP error status (urllib raises its own HTTPError)."""
+
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"HTTP Error {status}")
 
 
 def primp_client(impersonate: str = "chrome"):
@@ -63,7 +73,7 @@ def _fetch_once(url, p, method, data, headers):
         r = cc.request(method, url, data=data, headers=headers, params=p.params,
                        impersonate=p.impersonate or "chrome", timeout=p.timeout)
         if r.status_code >= 400:
-            raise OSError(f"HTTP Error {r.status_code}")
+            raise HttpStatusError(r.status_code)
         return r.content
     if p.backend == "primp":
         if method.upper() != "GET":
@@ -71,7 +81,7 @@ def _fetch_once(url, p, method, data, headers):
         r = primp_client(p.impersonate or "chrome").get(url, params=p.params, headers=headers,
                                                         timeout=p.timeout)
         if r.status_code >= 400:
-            raise OSError(f"HTTP Error {r.status_code}")
+            raise HttpStatusError(r.status_code)
         body = getattr(r, "content", None)
         return body if isinstance(body, (bytes, bytearray)) else r.text.encode("utf-8")
     if p.params:
@@ -84,27 +94,38 @@ def _fetch_once(url, p, method, data, headers):
 def request_bytes(url: str, *, policy: HttpPolicy | None = None, method: str = "GET",
                   data: bytes | None = None, headers: dict[str, str] | None = None,
                   source: str = "http") -> bytes:
-    """Raw response body; used for images and other binary payloads."""
+    """Raw response body; used for images and other binary payloads.
+
+    A network fault or a server error is tried again, up to `policy.retries` times. A 4xx answer is
+    not: 403 and 429 mean stop, and the others stay the same."""
     p = policy or HttpPolicy()
     h = {**(p.headers or {}), **(headers or {})}
     if p.backend == "urllib":
         # The impersonating backends carry Chrome's own headers; our UA would undo that.
         h = {"User-Agent": UA, **h}
-    last = None
-    key = pace_key(url)
-    for i in range(max(1, p.retries + 1)):
-        throttle(name=key)
+    key, paced = pace_key(url), p.min_gap != 0
+    attempt = 0
+    while True:
+        attempt += 1
+        if paced:
+            throttle(p.min_gap, name=key)
         try:
             body = _fetch_once(url, p, method, data, h)
-            pace_ok(key)
-            return body
+        except ImportError:
+            raise  # a missing package is not a source fault: the caller says what to install
         except Exception as e:  # caller gets the last fault; no fake empty answer
-            last = e
-            pace_fault(key)
-            if i < p.retries:
-                backoff(i)
-    raise ProviderError(source, f"request failed after {p.retries + 1} attempts: "
-                        f"{type(last).__name__}: {last}", retryable=True) from last
+            if paced:
+                pace_fault(key)
+            status = getattr(e, "status", None)
+            final = status is not None and 400 <= status < 500 and status != 408
+            if final or attempt > p.retries:
+                raise ProviderError(source, f"request failed after {attempt} attempt(s): {type(e).__name__}: {e}",
+                                    retryable=not final or status == 429, status=status) from e
+            backoff(attempt - 1)
+        else:
+            if paced:
+                pace_ok(key)
+            return body
 
 
 def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "GET",

@@ -151,7 +151,7 @@ def add_hotelist(rows, city):
 def _fetch_image(url):
     from PIL import Image
     raw = transport.request_bytes(url, source="hotel_image",
-                                  policy=transport.HttpPolicy(retries=1, timeout=30,
+                                  policy=transport.HttpPolicy(retries=0, timeout=30, min_gap=0,
                                                               headers={**UA, "User-Agent": "Mozilla/5.0"}))
     return Image.open(io.BytesIO(raw)).convert("RGB")
 

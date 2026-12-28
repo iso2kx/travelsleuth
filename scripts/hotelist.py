@@ -30,7 +30,8 @@ def call(tool, args):
     try:
         d = transport.request_json(
             URL, method="POST", data=body, source="hotelist",
-            policy=transport.HttpPolicy(retries=1, timeout=40, headers=headers))
+            # no second try: Hotelist allows 50 lookups a day
+            policy=transport.HttpPolicy(retries=0, timeout=40, headers=headers, min_gap=0))
     except ProviderError as e:
         raise RuntimeError(f"hotelist unreachable ({e})") from None
     except ValueError:

@@ -53,7 +53,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import fold as _fold, run_cli, throttle  # noqa: E402
+from _common import fold as _fold, run_cli  # noqa: E402
 from settings import user_path  # noqa: E402
 import transport  # noqa: E402
 
@@ -329,12 +329,10 @@ def dealbreakers(reviews, older=None):
 
 
 def _trip_post(path, body, timeout=20):
-    # the transport paces trip.com; this call keeps its own wider minimum gap
-    throttle(min_gap=TRIP_GAP, name="trip.com")
     return transport.request_json(
         f"{TRIP}/{path}", method="POST", data=json.dumps(body).encode(),
         source="tripcom",
-        policy=transport.HttpPolicy(retries=1, timeout=timeout, headers=UA))
+        policy=transport.HttpPolicy(retries=1, timeout=timeout, headers=UA, min_gap=TRIP_GAP))
 
 
 _HEAD = {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-US", "region": "US",

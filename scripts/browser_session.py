@@ -11,11 +11,8 @@ class BrowserSession:
     """Open one tab in the shared Chrome instance; callers use navigate/eval/send."""
 
     def __init__(self, port: int | None = None, *, fresh: bool = True):
-        if port:
-            self.port, self.how, self.version, self.note = port, "given", None, None
-        else:
-            base, how, ver, note = browser.find()
-            self.port, self.how, self.version, self.note = browser.port_of(base), how, ver, note
+        # browser.port(), not find(): it also closes a browser that the tool started, at the end
+        self.port = port or browser.port(quiet=True)
         self.tab, self.sock, self.cdp = HV._attach(self.port, fresh=fresh)
         self.id = self.tab.get("id")
         self.fresh = fresh

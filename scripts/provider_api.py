@@ -6,10 +6,15 @@ from typing import Any, Callable, Iterable
 
 
 class ProviderError(RuntimeError):
-    """A source could not answer; this is not the same as an empty result."""
+    """A source could not answer; this is not the same as an empty result.
 
-    def __init__(self, source: str, message: str, *, retryable: bool = True):
+    `retryable`: another try later can work. `status`: the HTTP status, when the server sent one.
+    `rows`: what the source did return before it failed, so an incomplete answer is not lost."""
+
+    def __init__(self, source: str, message: str, *, retryable: bool = True,
+                 status: int | None = None, rows: Iterable[Any] = ()):
         self.source, self.retryable, self.message = source, retryable, message
+        self.status, self.rows = status, list(rows)
         super().__init__(f"{source}: {message}")
 
 
@@ -70,7 +75,7 @@ def run_provider(name: str, fn: Callable[..., Iterable[dict[str, Any]]], *args,
     try:
         rows = list(fn(*args, **kwargs))
     except ProviderError as e:
-        envelope.add(name, error=str(e))
+        envelope.add(name, e.rows, error=e.message, partial=bool(e.rows))
     except Exception as e:  # adapters must not crash the whole merged search
         envelope.add(name, error=f"{type(e).__name__}: {e}")
     else:

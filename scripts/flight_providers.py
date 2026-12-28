@@ -109,7 +109,7 @@ PROVIDERS = {"google": google, "skiplagged": skiplagged, "wego": wego, "kiwi": k
 # capabilities and typed errors, so a source that is down can never be mistaken
 # for a source that answered with no flights.
 
-from _common import SearchBackendError  # noqa: E402
+from _common import InputError  # noqa: E402
 from provider_api import Provider, ProviderError  # noqa: E402
 
 
@@ -123,11 +123,8 @@ class _FlightProvider(Provider):
         o = o if o is not None else {}
         try:
             return self._fn(dep, arr, date, ret, o)
-        except SearchBackendError as e:
-            # gRPC envelope behind HTTP 200: retryable per the status code.
-            raise ProviderError(self.name, str(e), retryable=bool(e.retryable)) from e
-        except ProviderError:
-            raise
+        except (ProviderError, InputError, ImportError):
+            raise  # typed already, or not the source's fault (wrong input, a package to install)
         except FileNotFoundError as e:  # e.g. missing browser/CDP for a page path
             raise ProviderError(self.name, str(e), retryable=False) from e
         except Exception as e:

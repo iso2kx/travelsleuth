@@ -24,12 +24,11 @@ Library:
    keeps usd = the real quoted amount. Hidden-city rules: see HIDDEN_CITY_RULES.
 """
 import json
-import re
 import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import airports, check_dates, check_party, run_cli, throttle  # noqa: E402
+from _common import airports, check_dates, check_party, run_cli  # noqa: E402
 from _mcp import McpError, parse_rpc  # noqa: E402
 import transport  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
@@ -56,24 +55,20 @@ class SkiplaggedError(ProviderError):
 
 
 def _post(payload):
-    # the transport paces this host; the explicit gap keeps Skiplagged's own minimum
-    throttle(min_gap=_MIN_GAP, name="mcp.skiplagged.com")
     try:
         body = transport.request_text(
             URL, method="POST", data=json.dumps(payload).encode(), source="skiplagged",
             # a 429 must not be retried in a loop, so no transport retries here
-            policy=transport.HttpPolicy(retries=0, timeout=_TIMEOUT, headers={
+            policy=transport.HttpPolicy(retries=0, timeout=_TIMEOUT, min_gap=_MIN_GAP, headers={
                 "Accept": "application/json, text/event-stream",
                 "Content-Type": "application/json", "MCP-Protocol-Version": _PROTO,
                 "User-Agent": "travelsleuth/2.1.0"}))
     except ProviderError as e:
-        m = re.search(r"HTTP Error (\d+)", str(e))
-        if m:
-            code = int(m.group(1))
-            if code == 429:
-                raise SkiplaggedError("Skiplagged HTTP 429 rate limit - wait, don't retry in a loop") from None
-            raise SkiplaggedError(f"Skiplagged HTTP {code}") from None
-        raise SkiplaggedError(f"Skiplagged unreachable ({e})") from None
+        if e.status == 429:
+            raise SkiplaggedError("Skiplagged HTTP 429 rate limit - wait, don't retry in a loop") from None
+        if e.status:
+            raise SkiplaggedError(f"Skiplagged HTTP {e.status}", retryable=e.retryable) from None
+        raise SkiplaggedError(f"Skiplagged unreachable ({e.message})") from None
     # Streamable-HTTP answers as SSE ("data: {...}") or as plain JSON.
     try:
         return parse_rpc(body, "Skiplagged")

@@ -361,12 +361,15 @@ def fetch(params, location):
         raise InputError("No location provided for hotel search.")
     slug = location.strip().replace(" ", "+").lower()
     # Google Hotels fingerprints TLS: this one source needs Chrome impersonation.
+    # min_gap=0: run() paces and retries, so a second wait here would only double the gap.
     try:
         return transport.request_text(
             f"https://www.google.com/travel/hotels/{slug}", source="google_hotels",
             policy=transport.HttpPolicy(retries=0, timeout=30, backend="primp",
-                                        impersonate=_IMPERSONATE, params=params))
+                                        impersonate=_IMPERSONATE, params=params, min_gap=0))
     except ProviderError as e:
+        if e.status:
+            raise RuntimeError(f"Google Hotels returned HTTP {e.status}") from None
         raise RuntimeError(f"Google Hotels fetch failed: {e.message}") from None
 
 

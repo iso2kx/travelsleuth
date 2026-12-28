@@ -166,11 +166,11 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                         f"{hidden} travel-agency fares hidden (--agencies shows them)"
                 status[name] = {"ok": True, "rows": len(results[name]), "note": note,
                                 "secs": secs}
+            except SearchBackendError as e:
+                status[name] = {"ok": False, "fault": True, "error": e.message[:200]}
             except ProviderError as e:
                 # typed provider fault: never mistaken for a route with no flights
-                status[name] = {"ok": False, "fault": bool(e.retryable), "error": str(e)[:200]}
-            except SearchBackendError as e:
-                status[name] = {"ok": False, "fault": True, "error": str(e)[:200]}
+                status[name] = {"ok": False, "fault": bool(e.retryable), "error": e.message[:200]}
             except ModuleNotFoundError as e:
                 status[name] = {"ok": False, "error": f"{e}: run  pip install -r requirements.txt"[:200]}
             except Exception as e:  # one source down must not sink the answer

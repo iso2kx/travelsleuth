@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 """Offline checks for the shared provider/transport architecture."""
+import contextlib
+import io
 import os
 import sys
 
@@ -11,6 +13,26 @@ from source_policy import enabled, needs_browser, terms_note  # noqa: E402
 import flight_providers as FP  # noqa: E402
 from flight_providers import REGISTRY, _FlightProvider, get_provider  # noqa: E402
 from provider_api import Provider  # noqa: E402
+
+
+@contextlib.contextmanager
+def _patched(obj, **attrs):
+    old = {k: getattr(obj, k) for k in attrs}
+    for k, v in attrs.items():
+        setattr(obj, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(obj, k, v)
+
+
+def _error(fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except Exception as e:
+        return e
+    raise AssertionError("expected an error")
 
 
 def test_envelope_and_provider_faults():
@@ -285,6 +307,136 @@ def test_pacing_is_one_shared_pacer_per_host():
     # the MCP client and the transport share one bucket per host
     assert _common.pacer(c._pace) is _common.pacer("mcp.trivago.com")
     assert _common.pacer("mcp.trivago.com") is not _common.pacer("default")
+
+
+def test_a_refusal_is_sent_once():
+    """403 and 429 mean stop. Only a network fault or a server error is worth another try."""
+    import urllib.error
+    import transport
+    for code, sent, later in ((429, 1, True), (403, 1, False), (404, 1, False), (503, 3, True), (None, 3, True)):
+        n = []
+
+        def fetch(url, *a):
+            n.append(1)
+            raise urllib.error.HTTPError(url, code, "x", {}, io.BytesIO()) if code else OSError("no network")
+        with _patched(transport, _fetch_once=fetch, backoff=lambda *a: None, throttle=lambda *a, **k: None):
+            e = _error(transport.request_text, "https://x.test/")
+        assert isinstance(e, ProviderError), repr(e)
+        assert (len(n), e.retryable, e.status) == (sent, later, code), (code, len(n), e.retryable, e.status)
+
+    class Client:  # the impersonating backends report the status in their own way
+        def get(self, url, **k):
+            n.append(1)
+            return type("R", (), {"status_code": 429, "content": b"", "text": ""})()
+    n = []
+    with _patched(transport, primp_client=lambda *a: Client(), backoff=lambda *a: None, throttle=lambda *a, **k: None):
+        e = _error(transport.request_text, "https://x.test/", policy=transport.HttpPolicy(backend="primp"))
+    assert len(n) == 1 and e.status == 429, (len(n), e)
+
+
+def test_missing_package_and_wrong_input_are_not_source_faults():
+    import best_fares as BF
+    import transport
+    from _common import InputError, SearchBackendError
+
+    def boom(e):
+        def fn(*a, **k):
+            raise e
+        return fn
+    missing = ModuleNotFoundError("No module named 'fli'")
+    with _patched(transport, _fetch_once=boom(missing), backoff=lambda *a: None, throttle=lambda *a, **k: None):
+        assert _error(transport.request_text, "https://x.test/") is missing
+    g = FP.REGISTRY["google"]
+    for e in (missing, InputError("departure date is in the past"), SearchBackendError(13)):
+        with _patched(g, _fn=boom(e)):
+            assert _error(g.search, "JFK", "LHR", "2027-03-10") is e, e  # the type and message stay as they are
+    only_google = dict(kiwi=False, skiplagged=False, wego=False, bags=0, currency="USD")
+    with _patched(g, _fn=boom(missing)):
+        s = BF.best_fares("JFK", "LHR", "2027-03-10", **only_google)["sources"]["google"]
+    assert not s["ok"] and "pip install -r requirements.txt" in s["error"], s
+    with _patched(g, _fn=boom(SearchBackendError(3))):
+        s = BF.best_fares("JFK", "LHR", "2027-03-10", **only_google)["sources"]["google"]
+    assert s["fault"] is True and s["error"].startswith("Google returned gRPC 3"), s
+
+
+def test_an_incomplete_area_answer_keeps_its_hotels():
+    import area_search as A
+    row = A._offer("agoda", "Hotel A", 100, 0.4, 8.5, "https://x")
+    old = A._FNS["agoda"]
+    A._FNS["agoda"] = lambda *a, **k: ([row], "page 2 failed")
+    try:
+        rows, err = A._run_source("agoda", "Lisbon", "Baixa", "2027-05-01", "2027-05-03", None, currency="EUR")
+    finally:
+        A._FNS["agoda"] = old
+    assert err == "page 2 failed" and [r["name"] for r in rows] == ["Hotel A"], (rows, err)
+    assert rows[0]["currency"] == "EUR" and rows[0]["score"] == 8.5
+    env = run_provider("agoda", lambda: (_ for _ in ()).throw(ProviderError("agoda", "page 2 failed", rows=[row])))
+    assert env.rows == [row] and env.sources["agoda"].partial and not env.sources["agoda"].ok
+    assert env.warnings == ["agoda: page 2 failed"]
+
+
+def test_library_shows_failed_sources_and_scores():
+    import area_search as A
+    import hotel_fares as HF
+    import library as L
+    stay = ("2027-05-01", "2027-05-03")
+    answer = {"currency": "USD", "sources": {
+        "agoda": {"ok": True, "error": None, "count": 1, "rows": [A._offer("agoda", "Hotel A", 100, 0.4, 8.5, "https://x")]},
+        "booking": {"ok": False, "error": "blocked", "count": 0, "rows": []}}}
+    with _patched(A, search=lambda *a, **k: answer):
+        s = L.search_area("Lisbon", "Baixa", *stay)["sources"]
+    assert s["agoda"]["ok"] and s["agoda"]["rows"][0]["score"] == 8.5, s
+    assert s["booking"]["ok"] is False and s["booking"]["error"] == "blocked", s
+
+    def down(*a, **k):
+        raise RuntimeError("Google Hotels returned HTTP 503")
+    with _patched(HF, run=down):
+        r = L.search_hotels("Lisbon", *stay, currency="EUR")
+    assert r["rows"] == [] and r["sources"]["google_hotels"]["ok"] is False, r
+    assert "HTTP 503" in r["warnings"][0] and r["currency"] == "EUR", r
+
+
+def test_each_request_is_paced_once():
+    import _common
+    import hotel_compare
+    import hotel_fares
+    import hotel_reviews
+    import hotelist
+    import skiplagged
+    import transport
+    waits = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def wait(self, min_gap=None):
+            waits.append((self.name, min_gap))
+
+        def ok(self):
+            pass
+        fault = ok
+    cases = (
+        (lambda: skiplagged._post({}), [("mcp.skiplagged.com", skiplagged._MIN_GAP)]),
+        (lambda: hotel_reviews._trip_post("x", {}), [("www.trip.com", hotel_reviews.TRIP_GAP)]),
+        (lambda: hotel_fares.fetch({"ts": "x"}, "Lisbon"), []),   # run() paces it
+        (lambda: hotel_compare._fetch_image("https://img.test/1.jpg"), []),  # photos load in parallel
+        (lambda: hotelist.call("get_hotel", {}), []),
+    )
+    with _patched(_common, pacer=lambda name=None: Rec(name)), _patched(transport, _fetch_once=lambda *a: b"{}"):
+        for call, want in cases:
+            waits.clear()
+            with contextlib.suppress(Exception, SystemExit):  # the fake answer is not a real one
+                call()
+            assert waits == want, (waits, want)
+
+
+def test_session_without_a_port_uses_the_browser_that_gets_closed():
+    import browser_session as BS
+    import hotel_verify as HV
+    with _patched(BS.browser, port=lambda *a, **k: 4321), \
+            _patched(HV, _attach=lambda port, fresh=False: ({"id": "T"}, None, None)):
+        assert BS.BrowserSession().port == 4321
 
 
 def test_best_fares_dispatches_through_the_registry():
