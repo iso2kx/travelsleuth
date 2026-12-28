@@ -190,12 +190,14 @@ def stay_total(text, nights, currency=None):
 
 
 def parse_cards(html, nights, currency):
-    """Google Hotels results page -> rows; "price" is the total for the whole stay."""
+    """Google Hotels results page -> rows; "price" is the total for the whole stay. "estimated": the card
+    shows no total, so the price is the (rounded) nightly price x nights. Google sends one of two pages for the
+    same address; the plain one has another heading class and only nightly prices."""
     from selectolax.lexbor import LexborHTMLParser
     floor = _MIN_PER_NIGHT.get(currency, _MIN_PER_NIGHT_DEFAULT) * nights
     rows = []
     for c in LexborHTMLParser(html).css("div.uaTTDe"):
-        nm = c.css_first("h2.BgYkof")
+        nm = c.css_first("h2.BgYkof") or c.css_first("h2")
         nm = nm.text(strip=True) if nm else None
         if not nm or any(j in nm.lower() for j in JUNK):
             continue
@@ -221,6 +223,7 @@ def parse_cards(html, nights, currency):
             elif href and href.startswith("http"):
                 url = href
         rows.append({"name": nm, "price": price, "rating": rating,
+                     "estimated": nights > 1 and not re.search(_CUR_RE + r"\s*total\b", txt),
                      "nights_on_card": int(nmatch.group(1)) if nmatch else None,
                      "url": url, "merchant": None, "offers": None,
                      "merchant_status": "not_requested"})
@@ -546,6 +549,8 @@ def _fmt_hotel(h, nights, currency, show_merchants, show_links):
         via = f" | ⚠️ merchant {h.get('merchant_status', 'unknown')}"
     else:
         via = ""
+    if h.get("estimated"):
+        warn += f"  (nightly price x {nights})"
     # flag when a named offer undercuts the headline "from" price
     beat = ""
     if h.get("beats_headline"):

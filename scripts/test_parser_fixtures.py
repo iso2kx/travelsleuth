@@ -39,6 +39,21 @@ def test_google_hotels_cards_fixture():
     assert G.stay_total("€1.033,50 €3.100,50 total 3 nights", 3, "EUR") == 3100.5
 
 
+def test_google_hotels_plain_page_fixture():
+    """Google sends one of two pages for the same address. The plain one has another heading class and only
+    nightly prices (seen on 28 Dec 2026); it used to read as "no priced hotel"."""
+    plain = ("<div class='uaTTDe'><a href='/travel/hotels/entity/2'></a><h2 class='Cx32Ud zHGix'>Treasure Island</h2>"
+             "<span class='KFi5wf lA0BZ'>4.2</span> (64.4K) · 4-star hotel <span>$124</span> 18% less than usual</div>")
+    full = ("<div class='uaTTDe'><h2 class='BgYkof'>Treasure Island</h2><b>$124</b> "
+            "<b>$371 total 3 nights with taxes + fees</b></div>")
+    a, b = G.parse_cards(plain, 3, "USD"), G.parse_cards(full, 3, "USD")
+    assert [(r["name"], r["price"], r["rating"], r["estimated"]) for r in a] == [("Treasure Island", 372, 4.2, True)], a
+    assert a[0]["url"] == "https://www.google.com/travel/hotels/entity/2"
+    assert [(r["price"], r["estimated"]) for r in b] == [(371, False)], b
+    assert "nightly price x 3" in G._fmt_hotel(a[0], 3, "USD", False, False)[0]
+    assert "nightly price" not in G._fmt_hotel(b[0], 3, "USD", False, False)[0]
+
+
 def test_booking_agoda_tripcom_rows_fixture():
     raw = {
         "name": "Secret Patio Lisbon", "price": "€ 231.50", "score": "Scored 8.7 | 8.7 | Very Good | 1.2K reviews",
