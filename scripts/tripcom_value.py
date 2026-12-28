@@ -95,6 +95,16 @@ def resolve_poi(keyword, city=None):
         if g.get("latitude") and c.get("tripType") != "H":       # H = a hotel, not an area
             hits.append((c.get("tripType"), str(c.get("keywordId")), float(g["latitude"]), float(g["longitude"]), c.get("keyword")))
     if not hits:
+        # Trip.com's suggest service is city/POI biased; fall back to OSM/Nominatim for a
+        # coordinate-only area. area_rows then uses the city list with a km radius because
+        # there is no Trip.com POI id to filter on.
+        try:
+            import geo
+            p = geo.resolve(city, keyword)
+        except Exception:
+            p = None
+        if p:
+            return "", float(p["lat"]), float(p["lon"]), p["name"] or keyword
         raise SystemExit(f"no area POI for {keyword!r}: try the metro-station name")
     if re.search(r"(?i)station|metro|subway|underground|train|ferry|bus|airport", keyword):
         hits.sort(key=lambda h: h[0] != "MT")                     # station first when asked for one
