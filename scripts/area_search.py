@@ -55,21 +55,25 @@ def _near(source, rows, lat, lon, km):
 
 
 def resolve_place(city, keyword, near=None, port=None, currency="USD"):
-    """Keyword/city (or an explicit lat,lon) -> {name, lat, lon}. Nominatim first, then Trip.com's
-    keyword service (which finds metro stations worldwide)."""
+    """Keyword/city (or an explicit lat,lon) -> {name, lat, lon}.
+
+    OpenStreetMap Nominatim is canonical (cached, rate-limited); Trip.com's keyword service is
+    the fallback for places OSM cannot find.
+    """
     if near is not None:
-        return {"name": keyword, "lat": float(near[0]), "lon": float(near[1])}
-    q = keyword if "," in keyword else f"{keyword}, {city}"
-    coord = HV._geocode(q)
-    if coord:
-        return {"name": keyword, "lat": float(coord[0]), "lon": float(coord[1])}
+        return {"name": keyword, "lat": float(near[0]), "lon": float(near[1]), "source": "coords"}
+    import geo
+    p = geo.resolve(city, keyword)
+    if p:
+        return {"name": p["name"], "lat": float(p["lat"]), "lon": float(p["lon"]),
+                "source": p.get("source", "nominatim")}
     TV.CUR = currency
     TV.PORT = HV._port(port)
     try:
         _pid, lat, lon, name = TV.resolve_poi(keyword, city)
     except SystemExit as e:
         raise RuntimeError(f"could not resolve {keyword!r}: {e}")
-    return {"name": name, "lat": float(lat), "lon": float(lon)}
+    return {"name": name, "lat": float(lat), "lon": float(lon), "source": "tripcom"}
 
 
 # ---------- source adapters (each returns rows, error) ----------
