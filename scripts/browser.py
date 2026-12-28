@@ -29,6 +29,7 @@ Set FTP_CDP_URL=off to disable step 3 and 4 (agent-browser or your own address o
     python browser.py --selftest # offline checks
 """
 import atexit
+import contextlib
 import json
 import os
 import shutil
@@ -36,6 +37,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -100,50 +102,133 @@ def _from_setting():
     return os.environ.get("FTP_CDP_URL", "").strip()
 
 
+def _user32():
+    """Windows' window functions, with their types set."""
+    import ctypes
+    from ctypes import wintypes as wt
+    u = ctypes.WinDLL("user32")
+    u.proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    u.get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)  # 32-bit Python has only the second name
+    u.put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+    u.EnumWindows.argtypes = [u.proc, wt.LPARAM]
+    u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    u.IsWindowVisible.argtypes = u.IsIconic.argtypes = [wt.HWND]
+    u.GetWindow.argtypes, u.GetWindow.restype = [wt.HWND, wt.UINT], wt.HWND
+    u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    u.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    u.get.argtypes, u.get.restype = [wt.HWND, ctypes.c_int], ctypes.c_ssize_t
+    u.put.argtypes, u.put.restype = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
+    return u
+
+
+_EXSTYLE, _TOOL, _APP, _OWNER = -20, 0x80, 0x40000, 4
+
+
+def _icon_windows():
+    """[(window, process id)] of every window that has a taskbar icon, by Windows' own rule."""
+    import ctypes
+    from ctypes import wintypes as wt
+    u, out = _user32(), []
+
+    def each(h, _):
+        if u.IsWindowVisible(h):
+            ex = u.get(h, _EXSTYLE)
+            if ex & _APP or (not u.GetWindow(h, _OWNER) and not ex & _TOOL):
+                p = wt.DWORD()
+                u.GetWindowThreadProcessId(h, ctypes.byref(p))
+                out.append((h, p.value))
+        return True
+    u.EnumWindows(u.proc(each), 0)
+    return out
+
+
+def _take_off_taskbar(windows):
+    """Mark the windows as tool windows: no taskbar icon, not in Alt-Tab. The page still counts as visible."""
+    u = _user32()
+    for h in windows:
+        u.ShowWindow(h, 0)
+        u.put(h, _EXSTYLE, (u.get(h, _EXSTYLE) | _TOOL) & ~_APP)
+        u.ShowWindow(h, 8)  # show it again without taking the focus
+
+
+def _off_screen(h):
+    """Opened at the OFFSCREEN position. A minimized window reports that position too, so it does not count.
+    On a scaled display Windows reports smaller numbers (-26214 at 125%), so the limit covers up to 400%."""
+    import ctypes
+    from ctypes import wintypes as wt
+    u, r = _user32(), wt.RECT()
+    return not u.IsIconic(h) and bool(u.GetWindowRect(h, ctypes.byref(r))) and r.left <= -8000 and r.top <= -8000
+
+
+def _exe_of(pid):
+    """Path of the program that process `pid` runs, or ""."""
+    import ctypes
+    from ctypes import wintypes as wt
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.argtypes, k.OpenProcess.restype = [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(1024), wt.DWORD(1024)
+        return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
+    finally:
+        k.CloseHandle(h)
+
+
 def _hide_icon(pid, wait=0.0):
-    """Windows: take the windows of process `pid` off the taskbar and out of Alt-Tab, by marking them as tool
-    windows. Waits up to `wait` s for the first window. The page still counts as visible, so it loads as usual.
-    True when a window was changed. A failure only means that the icon stays."""
+    """Windows: take the windows of process `pid` off the taskbar and out of Alt-Tab. Waits up to `wait` s for
+    the first window. True when a window was changed. A failure only means that the icon stays."""
     if sys.platform != "win32" or not pid:
         return False
     try:
-        import ctypes
-        from ctypes import wintypes as wt
-        u = ctypes.WinDLL("user32")
-        proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-        get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)  # 32-bit Python has only the second name
-        put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
-        u.EnumWindows.argtypes = [proc, wt.LPARAM]
-        u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-        u.IsWindowVisible.argtypes = [wt.HWND]
-        u.GetWindow.argtypes, u.GetWindow.restype = [wt.HWND, wt.UINT], wt.HWND
-        u.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-        get.argtypes, get.restype = [wt.HWND, ctypes.c_int], ctypes.c_ssize_t
-        put.argtypes, put.restype = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
-        exstyle, tool, app, owner = -20, 0x80, 0x40000, 4
-        found = []
-
-        def each(h, _):
-            p = wt.DWORD()
-            u.GetWindowThreadProcessId(h, ctypes.byref(p))
-            if p.value == pid and u.IsWindowVisible(h):
-                ex = get(h, exstyle)
-                if ex & app or (not u.GetWindow(h, owner) and not ex & tool):  # Windows' rule for a taskbar icon
-                    found.append(h)
-            return True
-        callback, end = proc(each), time.time() + wait
+        end = time.time() + wait
         while True:
-            u.EnumWindows(callback, 0)
+            found = [h for h, p in _icon_windows() if p == pid]
             if found or time.time() >= end:
                 break
             time.sleep(0.05)
-        for h in found:
-            u.ShowWindow(h, 0)
-            put(h, exstyle, (get(h, exstyle) | tool) & ~app)
-            u.ShowWindow(h, 8)  # show it again without taking the focus
+        _take_off_taskbar(found)
         return bool(found)
     except Exception:
         return False
+
+
+@contextlib.contextmanager
+def _hide_agent_browser_icon():
+    """Windows: hide the window that agent-browser opens inside this block, as soon as it appears. The open
+    command returns 2-3 s after that, and only then is the process id known. So the window is recognised: new,
+    off the screen, and of agent-browser's own Chrome."""
+    if sys.platform != "win32":
+        yield
+        return
+    stop = threading.Event()
+    try:
+        before = {h for h, _ in _icon_windows()}
+    except Exception:
+        yield
+        return
+
+    def watch():
+        try:
+            while not stop.is_set():
+                new = [h for h, p in _icon_windows()
+                       if h not in before and _off_screen(h) and "agent-browser" in _exe_of(p).lower()]
+                if new:
+                    _take_off_taskbar(new)
+                    return
+                stop.wait(0.05)
+        except Exception:
+            pass  # the icon stays until _hide_icon() runs
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join(2)
 
 
 def _browser_pid(base):
@@ -174,7 +259,8 @@ def _agent_browser():
     r = ab("get", "cdp-url", timeout=15)
     url = (r.stdout or "").strip().splitlines()[-1:] if r.returncode == 0 else []
     if not (url and url[0].startswith("ws")):
-        ab("--headed", "--args", OFFSCREEN, "open", "about:blank")
+        with _hide_agent_browser_icon():
+            ab("--headed", "--args", OFFSCREEN, "open", "about:blank")
         r = ab("get", "cdp-url", timeout=15)
         url = (r.stdout or "").strip().splitlines()[-1:] if r.returncode == 0 else []
         if url and url[0].startswith("ws"):

@@ -1580,6 +1580,50 @@ def test_only_our_own_browser_window_is_hidden():
     assert B._hide_icon(None) is False
 
 
+def test_agent_browser_window_is_hidden_while_it_opens():
+    import threading
+    import browser as B
+    ours, other, old, user = (1, 10), (2, 20), (3, 10), (4, 40)  # (window, process)
+    listed, hid, seen = [old], [], threading.Event()
+
+    def hide(windows):
+        hid.extend(windows)
+        seen.set()
+
+    def run(cmd, **k):
+        if "open" in cmd:  # the command returns only seconds after the window has appeared
+            listed.extend([other, user, ours])
+            assert seen.wait(5), "not hidden while agent-browser was still opening"
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        url = "ws://127.0.0.1:5/devtools/browser/x" if hid else ""
+        return subprocess.CompletedProcess(cmd, 0 if url else 1, url, "")
+    with patched(B, _icon_windows=lambda: list(listed), _take_off_taskbar=hide, _browser_pid=lambda base: None,
+                 _off_screen=lambda h: h != other[0], _exe_of=lambda p: "chrome" if p == 40 else "x/.agent-browser/chrome"), \
+            patched(B.sys, platform="win32"), patched(B.shutil, which=lambda n: "agent-browser"), patched(B.subprocess, run=run):
+        assert B._agent_browser() == "http://127.0.0.1:5"
+    assert hid == [ours[0]], hid  # not a window from before, on the screen, or of another browser
+
+
+def test_off_screen_window_on_a_scaled_display():
+    """Windows divides positions by the display scale for a program that is not scale-aware."""
+    import browser as B
+
+    def at(left, top, iconic=False):
+        class User32:
+            def IsIconic(self, h):
+                return iconic
+
+            def GetWindowRect(self, h, ref):
+                ref._obj.left, ref._obj.top = left, top
+                return 1
+        with patched(B, _user32=User32):
+            return B._off_screen(1)
+    for pos in (-32000, -26214, -21845, -16384, -10922, -8192):  # 100% to 400%
+        assert at(pos, pos), pos
+    assert not at(44, 86) and not at(-3840, 0) and not at(-3840, -2160)  # on a screen, also a second one
+    assert not at(-32000, -32000, iconic=True)  # minimized
+
+
 def test_only_our_own_browser_is_closed():
     import browser as B
     v = {"Browser": "x"}
