@@ -124,6 +124,29 @@ def test_source_policy_gates_settings_source_on():
             os.environ["FTP_SOURCE_WEGO"] = old
 
 
+def test_hotel_sources_use_the_provider_contract():
+    import hotel_providers as HP
+    from domain import HotelRow
+
+    def good(city, keyword, ci, co, poi, **k):
+        return ([{"source": "agoda", "name": "A", "price": 100.0, "km": 0.4,
+                  "score": 8.5, "url": "u"}], None)
+
+    def bad(city, keyword, ci, co, poi, **k):
+        return [], "boom"
+
+    rows = HP.source_provider("agoda", good).search("Lisbon", "Baixa", "2027-05-01", "2027-05-03")
+    assert len(rows) == 1 and isinstance(rows[0], HotelRow) and rows[0].name == "A"
+    assert rows[0].price == 100.0 and rows[0].km == 0.4 and rows[0].score == 8.5
+    try:
+        HP.source_provider("booking", bad).search("Lisbon", "Baixa", "2027-05-01", "2027-05-03")
+    except ProviderError as e:
+        assert e.source == "booking" and e.message == "boom"
+    else:
+        raise AssertionError("a source fault must not read as an empty area")
+    assert HP.GoogleHotels().capabilities >= {"hotels", "dated_prices"}
+
+
 def test_best_fares_dispatches_through_the_registry():
     import best_fares as BF
     assert BF.PROVIDERS is FP.REGISTRY

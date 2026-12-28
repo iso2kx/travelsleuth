@@ -22,7 +22,8 @@ def _flight_model(row, currency):
 
 def _hotel_model(row, currency):
     """hotel_fares row -> repo-owned HotelRow."""
-    return HotelRow(source="google_hotels", name=row.get("name", ""), price=row.get("price"),
+    return HotelRow(source=row.get("source") or "google_hotels", name=row.get("name", ""),
+                    price=row.get("price"),
                     currency=currency, score=row.get("rating"), km=row.get("km"),
                     url=row.get("url"), raw=dict(row))
 
@@ -57,17 +58,25 @@ def search_flights(dep: str, arr: str, date: str, ret: str | None = None, **kwar
 
 def search_hotels(city: str, checkin: str, checkout: str, **kwargs):
     """One Google Hotels search; rows are HotelRow dicts."""
-    from hotel_fares import run
-    nights, low, rows = run(city, checkin, checkout, **kwargs)
+    from hotel_providers import GoogleHotels
+    from provider_api import ProviderError
     currency = kwargs.get("currency")
     env = SearchEnvelope(query={"city": city, "checkin": checkin, "checkout": checkout},
                          currency=currency)
-    env.rows = [_hotel_model(r, currency).as_dict() for r in rows]
-    env.sources["google_hotels"] = SourceStatus(name="google_hotels", ok=True, count=len(rows),
-                                                partial=len(rows) == 0)
-    return {"place": city, "nights": nights, "low": low, **env.as_dict()}
+    try:
+        res = GoogleHotels().search(city, checkin, checkout, **kwargs)
+    except ProviderError as e:
+        env.add("google_hotels", error=e.message)
+        return {"place": city, **env.as_dict()}
+    rows = [r.as_dict() for r in res["rows"]]
+    env.add("google_hotels", rows, partial=not rows)
+    return {"place": city, "nights": res["nights"], "low": res["low"], **env.as_dict()}
 
 
 def search_area(city: str, keyword: str, checkin: str, checkout: str, **kwargs):
-    from area_search import search as area_search
-    return area_search(city, keyword, checkin, checkout, **kwargs)
+    """Area search across the merchant sources; rows are HotelRow dicts per source."""
+    from area_search import search as _area_search
+    res = _area_search(city, keyword, checkin, checkout, **kwargs)
+    model = {k: ([_hotel_model(r, res.get("currency")).as_dict() for r in v.get("rows", [])]
+                 if isinstance(v, dict) else v) for k, v in (res.get("sources") or {}).items()}
+    return {**res, "sources": model}

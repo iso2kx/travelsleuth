@@ -9,7 +9,7 @@ class ProviderError(RuntimeError):
     """A source could not answer; this is not the same as an empty result."""
 
     def __init__(self, source: str, message: str, *, retryable: bool = True):
-        self.source, self.retryable = source, retryable
+        self.source, self.retryable, self.message = source, retryable, message
         super().__init__(f"{source}: {message}")
 
 
