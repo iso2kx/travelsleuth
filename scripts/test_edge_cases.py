@@ -1084,6 +1084,51 @@ def test_area_search_combines_sources():
     assert A._google_coords_from_html("<html></html>", "X") is None
 
 
+def test_gf_page_round_trip_token():
+    """Public page transport builds round-trip tfs tokens (two segments, trip type 1) and keeps
+    one-way type 2; the newer encoder also carries passenger fields correctly."""
+    import base64
+    import gf_page as GP
+
+    def fields(raw):
+        i, out = 0, []
+        while i < len(raw):
+            tag = 0; shift = 0
+            while True:
+                b = raw[i]; i += 1
+                tag |= (b & 0x7f) << shift
+                if not b & 0x80:
+                    break
+                shift += 7
+            f, w = tag >> 3, tag & 7
+            if w == 0:
+                v = 0; shift = 0
+                while True:
+                    b = raw[i]; i += 1
+                    v |= (b & 0x7f) << shift
+                    if not b & 0x80:
+                        break
+                    shift += 7
+                out.append((f, v, b""))
+            elif w == 2:
+                ln = 0; shift = 0
+                while True:
+                    b = raw[i]; i += 1
+                    ln |= (b & 0x7f) << shift
+                    if not b & 0x80:
+                        break
+                    shift += 7
+                out.append((f, None, raw[i:i + ln])); i += ln
+        return out
+
+    raw = base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LHR", IN, OUT, adults=2, children=1) + "==")
+    fs = fields(raw)
+    assert sum(1 for f, _, _ in fs if f == 3) == 2 and [v for f, v, _ in fs if f == 19] == [1]
+    assert [v for f, v, _ in fs if f == 8] == [1, 1, 2]
+    one = fields(base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LHR", IN) + "=="))
+    assert sum(1 for f, _, _ in one if f == 3) == 1 and [v for f, v, _ in one if f == 19] == [2]
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

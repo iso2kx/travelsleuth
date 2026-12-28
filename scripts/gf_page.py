@@ -22,6 +22,7 @@ import base64
 import json
 import re
 import sys
+import time
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -66,27 +67,53 @@ def _vi(f, v):
     return _key(f, 0) + _varint(v)
 
 
-def _leg(date, dep, arr, max_stops):
+def _iata(value):
+    return getattr(value, "name", str(value)).lstrip("_")
+
+
+def _selected_legs(flight):
+    """FlightResult legs -> protobuf field-4 pins (newer page transport)."""
+    out = b""
+    for leg in flight.legs:
+        out += _ld(4, _ld(1, _iata(leg.departure_airport).encode())
+                   + _ld(2, leg.departure_datetime.strftime("%Y-%m-%d").encode())
+                   + _ld(3, _iata(leg.arrival_airport).encode())
+                   + _ld(5, _iata(leg.airline).encode())
+                   + _ld(6, str(leg.flight_number).encode()))
+    return out
+
+
+def _leg(date, dep, arr, max_stops, selected=None):
     out = _ld(2, date.encode())
     if max_stops is not None:
         out += _vi(5, max_stops)
+    if selected is not None:
+        out += _selected_legs(selected)
     for c in airports(dep):
-        out += _ld(13, _ld(2, c.encode()))
+        out += _ld(13, _vi(1, 1) + _ld(2, c.encode()))
     for c in airports(arr):
-        out += _ld(14, _ld(2, c.encode()))
+        out += _ld(14, _vi(1, 1) + _ld(2, c.encode()))
     return out
 
 
 def encode_tfs(dep, arr, date, ret=None, *, adults=1, children=0, cabin="economy",
-               stops=None):
+               stops=None, selected=None):
+    """Build the public results-page `tfs` token (fli 0.11 page transport layout)."""
     ms = _STOPS.get(stops, None)
-    legs = _ld(3, _leg(date, dep, arr, ms))
+    if stops in ("nonstop", "0", 0):
+        ms = 0
+    elif stops in ("1", 1):
+        ms = 1
+    elif stops in ("2", 2):
+        ms = 2
+    legs = _ld(3, _leg(date, dep, arr, ms, selected))
     if ret:
         legs += _ld(3, _leg(ret, arr, dep, ms))
-    pax = _ld(8, b"".join(_varint(1) for _ in range(adults)) +
-              b"".join(_varint(2) for _ in range(children)))
-    payload = legs + pax + _vi(9, _CABIN.get(cabin, 1)) + _vi(19, 1 if ret else 2)
-    return base64.b64encode(payload).decode()
+    payload = _vi(1, 28) + _vi(2, 2) + legs
+    payload += b"".join(_vi(8, 1) for _ in range(int(adults)))
+    payload += b"".join(_vi(8, 2) for _ in range(int(children)))
+    payload += _vi(9, _CABIN.get(cabin, 1)) + _vi(14, 1) + _vi(19, 1 if ret else 2)
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
 
 
 def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
@@ -103,6 +130,25 @@ def _fetch(url):
     if r.status_code != 200:
         raise PageError(f"HTTP {r.status_code}")
     return r.text
+
+
+def _fetch_ds1(url, attempts=3):
+    """Fetch the page and return (html, ds:1 data), retrying transient empty/blocked pages."""
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            html = _fetch(url)
+            if "ErrorResponse" in html:
+                raise PageError("Google returned an ErrorResponse")
+            data = _ds1(html)
+            return html, data
+        except PageError as e:
+            last = e
+        except Exception as e:
+            last = PageError(f"{type(e).__name__}: {e}")
+        if i + 1 < attempts:
+            time.sleep((0.5, 1.5)[min(i, 1)])
+    raise last or PageError("no ds:1 data block")
 
 
 def _ds1(html):
@@ -158,16 +204,59 @@ def _rows(data):
 
 
 def read_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
-              cabin="economy", stops=None):
+              cabin="economy", stops=None, selected=None):
     """{'url','insight','flights':[FlightResult],'seen','bad'} - one GET, uncached."""
     currency = normalize_currency(currency)
     url = page_url(dep, arr, date, ret, currency=currency, adults=adults,
-                   children=children, cabin=cabin, stops=stops)
-    html = _fetch(url)
-    data = _ds1(html)
-    flights, seen, bad = _rows(data) if not ret else ([], 0, 0)
+                   children=children, cabin=cabin, stops=stops, selected=selected)
+    html, data = _fetch_ds1(url)
+    flights, seen, bad = _rows(data)
     return {"url": url, "insight": parse_insight(html, data, currency),
             "flights": flights, "seen": seen, "bad": bad}
+
+
+def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0,
+                cabin="economy", stops=None, top_n=5):
+    """Page transport for one-way or round-trip.
+
+    One-way returns FlightResult rows. Round-trip returns (outbound, return) pairs; each pair's
+    outbound copy carries the round-trip total so callers can read either leg's price.
+    """
+    currency = normalize_currency(currency)
+    if ret is None:
+        return read_page(dep, arr, date, currency=currency, adults=adults, children=children,
+                         cabin=cabin, stops=stops)["flights"]
+    first = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
+                      cabin=cabin, stops=stops, selected=None)
+    # With no selected outbound the page may return the outbound board only; if it already
+    # carries pairs, just return them.
+    rows = first["flights"]
+    if not rows:
+        raise PageError("round-trip page returned no outbound rows")
+    rows.sort(key=lambda f: (f.price is None, f.price or 0))
+    cand = rows[:max(1, int(top_n))]
+    from concurrent.futures import ThreadPoolExecutor
+
+    def expand(ob):
+        try:
+            part = read_page(dep, arr, date, ret, currency=currency, adults=adults, children=children,
+                             cabin=cabin, stops=stops, selected=ob)["flights"]
+        except Exception:
+            return []
+        out = []
+        for rb in part:
+            if rb.price is None:
+                continue
+            ob2 = ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency})
+            out.append((ob2, rb))
+        return out
+
+    combos = []
+    with ThreadPoolExecutor(max_workers=max(1, min(5, len(cand)))) as ex:
+        for part in ex.map(expand, cand):
+            combos.extend(part)
+    combos.sort(key=lambda pair: pair[1].price)
+    return combos
 
 
 def price_insight(dep, arr, date, ret=None, *, currency=None, cache_ttl=3600, **kw):

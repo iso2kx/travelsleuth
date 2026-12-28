@@ -231,9 +231,10 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     + 'return' sub-dicts and the round-trip TOTAL as 'price'). dep/arr may be
     comma-separated for multi-airport. Results cached on disk for cache_ttl s.
 
-    page_fallback: one-way only. When every RPC retry hits the gRPC fault
-    envelope, read Google's public results page instead (gf_page.py). Rows then
-    carry source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
+    page_fallback: when every RPC retry hits the gRPC fault envelope, read
+    Google's public results page instead (gf_page.py). Works for one-way and
+    return trips (return pins the outbound and expands the top candidates).
+    Rows then carry source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
 
     Returns [] ONLY when Google answered and listed nothing. Raises SearchBackendError when Google
     faulted, and its subclass SearchUnavailable when the search did not complete (offline, HTTP
@@ -270,7 +271,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         raise InputError("; ".join(x["msg"].replace("Value error, ", "") for x in errs) or str(e)) from None
     res = None
     backend_err = None  # last HTTP-200 gRPC envelope or failed request, if any
-    if page_fallback and not ret and children == 0 and _rpc_tripped():
+    if page_fallback and children == 0 and _rpc_tripped():
         # Circuit breaker: the RPC faulted within the last _TRIP_S seconds. Incidents
         # hit every route at once, so skip the ~30 s retry/backoff and go to the page.
         retries = 1
@@ -298,11 +299,12 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
     source = "rpc"
-    if not res and backend_err is not None and page_fallback and not ret and children == 0:
+    if not res and backend_err is not None and page_fallback and children == 0:
         # RPC is in a gRPC-13 incident (or unreachable). The public results page is a separate
-        # Google surface that kept serving during the 2026-11-05 incident.
-        res = _page_fallback(dep, arr, date, currency=currency, adults=adults,
-                             cabin=cabin, stops=stops)
+        # Google surface that kept serving during the 2026-11-05 incident and now also carries
+        # round-trip rows (via pinned outbound pages).
+        res = _page_fallback(dep, arr, date, ret=ret, currency=currency, adults=adults,
+                             cabin=cabin, stops=stops, top_n=5)
         if res:
             source = "page"
             backend_err = None
@@ -368,16 +370,16 @@ def _rpc_tripped():
     return time.time() - _RPC_FAULT_AT[0] < _TRIP_S
 
 
-def _page_fallback(dep, arr, date, **kw):
+def _page_fallback(dep, arr, date, ret=None, **kw):
     try:
-        from gf_page import read_page
+        from gf_page import search_page
     except Exception:
         return None
     try:
-        page = read_page(dep, arr, date, **kw)
+        rows = search_page(dep, arr, date, ret=ret, **kw)
     except Exception:
         return None
-    return page["flights"] or None
+    return rows or None
 
 
 def fares_flex(dep, arr, date, *, flex=3, **kw):
