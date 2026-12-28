@@ -224,7 +224,7 @@ def _flight_url(row, currency, ret_row=None, adults=1, children=0, cabin="econom
 
 def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
           cabin="economy", adults=1, children=0, stops=None, sort="cheapest",
-          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False):
+          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False):
     """Cheapest-first list of itinerary dicts.
 
     ret=None -> one-way; ret='YYYY-MM-DD' -> round-trip (each row gets 'outbound'
@@ -237,6 +237,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     Rows carry source='page' (the shorter list) or 'rpc' (the old endpoint answered too), 'page_note', and
     'incomplete' when some outbound flights could not be read.
     page_cheapest_only: the caller needs only the cheapest return fare; reads fewer pages.
+    rpc_first (--rpc): ask the old endpoint up to `retries` times for its longer list, not once.
 
     Returns [] ONLY when Google answered and listed nothing. Raises SearchBackendError when Google
     faulted, and its subclass SearchUnavailable when the search did not complete (offline, HTTP
@@ -246,7 +247,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     check_dates(date, ret)
     check_party(adults, children)
     dep, arr = ",".join(airports(dep)), ",".join(airports(arr))
-    key = ("flights5", page_cheapest_only, dep, arr, date, ret, currency, max_hours, cabin, adults,
+    key = ("flights5", page_cheapest_only, rpc_first, dep, arr, date, ret, currency, max_hours, cabin, adults,
            children, stops, sort, tuple(sorted((filters or {}).items())))
     fkw, time_r = build_filters(filters)
     hit = cache_get(key, ttl=cache_ttl)
@@ -275,7 +276,9 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             dep, arr, date, ret=ret, currency=currency, adults=adults, children=children, cabin=cabin, stops=stops,
             max_hours=max_hours, filters=filters, cheapest_only=page_cheapest_only)
     source = "page"
-    if res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
+    if rpc_first:
+        pass  # --rpc: all the retries, also when the page has answered
+    elif res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
         retries = 0 if page_cheapest_only or incomplete or _rpc_tripped() else 1
     elif use_page and _rpc_tripped():
         retries = 1
@@ -506,6 +509,7 @@ def _main(argv):
     ap.add_argument("--insight", action="store_true",
                     help="add Google's low/typical/high price level (+1 page GET)")
     ap.add_argument("--history", action="store_true", help="with --insight: price history line")
+    ap.add_argument("--rpc", action="store_true", help="ask Google's old endpoint up to 4 times for a longer list (slower; it often fails)")
     g = ap.add_argument_group("Google-side filters (fli native)")
     g.add_argument("--carry-on", action="store_true", help="price includes 1 carry-on (fees added)")
     g.add_argument("--bags", type=int, default=0, help="checked bags; Google adds fees to price")
@@ -533,7 +537,7 @@ def _main(argv):
     stops = "nonstop" if a.nonstop else None
     common = dict(ret=a.ret, currency=cur, max_hours=a.max_hours, cabin=a.cabin,
                   adults=a.adults, children=a.children, stops=stops, sort=a.sort,
-                  cache_ttl=0 if a.no_cache else 3600)
+                  cache_ttl=0 if a.no_cache else 3600, rpc_first=a.rpc)
     flt = {k: v for k, v in {
         "carry_on": a.carry_on, "bags": a.bags, "alliance": a.alliance, "airlines": a.airlines,
         "exclude_airlines": a.exclude_airlines, "via": a.via, "max_layover_h": a.max_layover,

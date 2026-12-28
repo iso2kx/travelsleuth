@@ -442,10 +442,11 @@ hotels and no error; the tool prints a warning when the browser is headless. `tr
 - **Hotelist allows 50 lookups per day;** `hotel_compare.py` caches each lookup for 7 days.
 - **Airline fares only means fewer results.** Kiwi.com and Skiplagged sell as agencies; add
   `--agencies` to see them.
-- **Google Flights has no public API.** The `fli` library reads an internal endpoint, and `flights`
-  must stay at version 0.9.0 (0.11 returns fewer results and cannot do multi-city). When that
-  endpoint fails, the tool reads Google's public results page, which lists fewer flights. For a
-  return trip, it then checks only the five cheapest outbound flights, and the output says so.
+- **Google Flights has no public API.** The tool reads Google's public results page first. It opens the
+  page in a real browser for multi-city trips, and for routes where the plain page lists no flights.
+  Google's old internal endpoint (through `fli`, `flights` 0.9.0) adds flights when it answers; `--rpc`
+  asks it more often. For a return trip, the tool checks the five cheapest outbound flights on the
+  page, and the output says so. Set `FTP_FLIGHT_BROWSER=off` to never open a browser for flights.
 - **Wego totals with children are estimates;** Google prices children exactly.
 - **A full flight search takes about 40 seconds** because Wego collects prices from many sellers.
   `--wego-budget 20` uses prices within 20 seconds (in a test it missed fares up to 11 cheaper).

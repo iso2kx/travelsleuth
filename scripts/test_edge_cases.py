@@ -1333,6 +1333,8 @@ def test_order_page_browser_old_endpoint():
     rows, asked = run([a])
     assert [r["price"] for r in rows] == [129.0] and rows[0]["source"] == "page" and asked == ["plain", "rpc"], (rows, asked)
     assert run([a], page_cheapest_only=True)[1] == ["plain"]
+    rows, asked = run([a], rpc_first=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
+    assert rows[0]["price"] == 129.0 and asked == ["plain", "rpc", "rpc"], (rows, asked)
     rows, asked = run([], [a])
     assert rows[0]["price"] == 129.0 and "browser" in rows[0]["page_note"] and asked[:2] == ["plain", "browser"], asked
     assert run([], [])[0] == []  # the browser waited for Google's full answer: really empty
