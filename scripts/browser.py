@@ -166,7 +166,7 @@ def _launch(exe):
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    subprocess.Popen(args, **kw)
+    proc = subprocess.Popen(args, **kw)
     base = f"http://127.0.0.1:{port}"
     for _ in range(20):
         time.sleep(0.5)
@@ -177,6 +177,7 @@ def _launch(exe):
             except OSError:
                 pass  # this run still works; only the next one cannot reuse the browser
             return base, None
+    proc.terminate()  # left running, it would keep the profile busy and block the next start too
     return None, "started the browser but it did not answer on its debugging port"
 
 
@@ -192,7 +193,9 @@ def find(launch=True, installed_first=False):
         return base, "your setting", v, headless_note(v)
     if installed_first and launch and want.lower() != "off":
         exe = _installed_chrome()
-        base = _launch(exe)[0] if exe else None
+        base, err = _launch(exe) if exe else (None, None)
+        if err:  # agent-browser rarely gets fares from Google, and waiting for it can take 90 s
+            raise NoBrowser(err)
         v = _version(base) if base else None
         if v:
             return base, f"started {os.path.basename(exe)} (empty profile, off-screen)", v, headless_note(v)

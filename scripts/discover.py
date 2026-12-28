@@ -154,7 +154,7 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
             return code, fares(origin, code, date, ret=ret, currency=currency,
                                max_hours=max_hours, cabin=cabin, adults=adults,
                                children=children, stops=stops, cache_ttl=cache_ttl,
-                               page_cheapest_only=True), None
+                               page_cheapest_only=True, quick=True), None
         except (SearchBackendError, InputError) as e:
             return code, [], str(e)[:160]
 

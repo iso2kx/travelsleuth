@@ -1331,20 +1331,25 @@ def test_order_page_browser_old_endpoint():
         finally:
             os.environ["FTP_FLIGHT_BROWSER"] = "off"
     many = [a] + [_flight("DL", str(n), "JFK", "LAS", IN, 200.0 + n) for n in range(1, 5)]
-    rows, asked = run(many)
-    assert len(rows) == 5 and rows[0]["source"] == "page" and asked == ["plain", "rpc"], (rows, asked)
-    assert run(many, page_cheapest_only=True)[1] == ["plain"]
+    # one search: the browser's list first, because the plain page can miss the cheapest flights
+    rows, asked = run([b], many)
+    assert len(rows) == 5 and rows[0]["source"] == "page" and rows[0]["browser"] and asked == ["browser", "rpc"], (rows, asked)
+    rows, asked = run(many, GP.PageError("no browser here"), page_cheapest_only=True)
+    assert asked == ["browser", "plain"] and "no browser here" in rows[0]["page_note"], (rows, asked)
+    assert "incomplete" not in rows[0] and "browser" not in rows[0], rows
+    # a scan (quick): the plain page only, when it lists enough flights
+    assert run(many, page_cheapest_only=True, quick=True)[1] == ["plain"]
     # a very short list can be a page sent too early: look in the browser, and keep the short list if that fails
-    rows, asked = run([b], [a, b], page_cheapest_only=True)
+    rows, asked = run([b], [a, b], page_cheapest_only=True, quick=True)
     assert rows[0]["price"] == 129.0 and asked == ["plain", "browser"] and "incomplete" not in rows[0], (rows, asked)
     for err in (GP.PageError("no browser here"), GP.Refused("refused here")):
-        rows, _ = run([b], err, page_cheapest_only=True)
+        rows, _ = run([b], err, page_cheapest_only=True, quick=True)
         assert rows[0]["price"] == 150.0 and rows[0]["incomplete"] and "here" in rows[0]["page_note"], rows
     rows, asked = run([b], switch="off", page_cheapest_only=True)
     assert rows[0]["price"] == 150.0 and asked == ["plain"] and "incomplete" not in rows[0], (rows, asked)
-    rows, asked = run(many, rpc_first=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
+    rows, asked = run(many, rpc_first=True, quick=True)  # --rpc: keep asking the old endpoint, and keep the page's rows if it fails
     assert rows[0]["price"] == 129.0 and asked == ["plain", "rpc", "rpc"], (rows, asked)
-    rows, asked = run([], [a])
+    rows, asked = run([], [a], quick=True)
     assert rows[0]["price"] == 129.0 and "browser" in rows[0]["page_note"] and asked[:2] == ["plain", "browser"], asked
     assert run([], [])[0] == []  # the browser waited for Google's full answer: really empty
     for err in (run([], switch="off")[0], run(GP.PageError("x"), GP.PageError("no browser here"))[0]):
@@ -1352,8 +1357,80 @@ def test_order_page_browser_old_endpoint():
     assert "no browser here" in str(err)
     rows, _ = run([a], rpc=[_flight("B6", "411", "JFK", "LAS", IN, 199.0), b])  # both answer: the page's price wins
     assert [(r["price"], r["source"]) for r in rows] == [(129.0, "rpc"), (150.0, "rpc")], rows
-    err, asked = run(GP.Refused("refused"))
-    assert isinstance(err, _common.SearchBackendError) and asked == ["plain"], (err, asked)  # no other way in
+    err, asked = run(many, GP.Refused("refused"))
+    assert isinstance(err, _common.SearchBackendError) and asked == ["browser"], (err, asked)  # no other way in
+
+
+def test_return_lists_plain_first_then_browser():
+    import gf_page as GP
+    ob, rb = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("B6", "348", "LAS", "JFK", OUT, 257.0)
+    for plain, want in (([rb], [True, False]), ([], [True, False, True]), (GP.PageError("x"), [True, False, True])):
+        asked = []
+
+        def page(*a, selected=None, browser=False, **k):
+            asked.append(browser)
+            got = [ob] if selected is None else [rb] if browser else plain
+            if isinstance(got, Exception):
+                raise got
+            return {"flights": got}
+        with patched(GP, read_page=page):
+            pairs = GP.search_page("JFK", "LAS", IN, OUT, currency="USD", browser=True)
+        assert [p[1].price for p in pairs] == [257.0] and asked == want, (pairs, asked)
+
+
+def test_empty_answers_are_not_trusted():
+    import gf_browser as GB
+    import gf_page as GP
+    ob, rb = _flight("B6", "411", "JFK", "LAS", IN, 257.0), _flight("AA", "556", "LAS", "JFK", OUT, 352.0)
+
+    def answers(*lists):
+        left = list(lists)
+        return left, lambda texts: left.pop(0)
+    quiet = dict(_load=lambda *a: [], throttle=lambda *a: None, _no_browser=[0.0, ""],
+                 time=type("Clock", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 1000.0)}))
+    for lists, want, unused in (([[], [ob]], [ob], 0), ([[], []], [], 0), ([[ob], []], [ob], 1)):
+        left, decode = answers(*lists)
+        with patched(GP, _refused_until=[0.0]), patched(GB, flights_of=decode, **quiet):
+            assert GB.read("u") == want and len(left) == unused, lists
+    # Google priced a return trip with this flight, so an empty return list is a failed read, not "no returns"
+    outs = [ob, _flight("AA", "28", "JFK", "LAS", IN, 260.0)]
+    rows, _ = _rt_fares(outs, {"411": [], "28": [rb]})
+    assert _pairs(rows) == [("AA28", "AA556", 352.0)] and rows[0]["incomplete"], rows
+    assert "1 could not be read" in rows[0]["page_note"], rows
+    # the same for the next leg of a multi-city trip
+    one = [_flight("B6", "7", "JFK", "LHR", IN, 632.0), _flight("AA", "100", "JFK", "LHR", IN, 774.0)]
+    two, stats = [_flight("AF", "6", "CDG", "JFK", OUT, 774.0)], {}
+    left = [one, [], two]
+    with patched(GB, read=lambda url: left.pop(0)):
+        got = GP.search_multi([("JFK", "LHR", IN), ("CDG", "JFK", OUT)], currency="USD", stats=stats)
+    assert len(got) == 1 and stats["failed"] == 1, (got, stats)
+
+
+def test_browser_that_does_not_answer_fails_fast():
+    import browser as B
+    import gf_browser as GB
+    import gf_page as GP
+    calls = []
+    with patched(B, _from_setting=lambda: "", _installed_chrome=lambda: "chrome", _launch=lambda e: (None, "no answer"),
+                 _agent_browser=lambda: calls.append("agent-browser")):
+        raises(B.NoBrowser, B.find, installed_first=True)
+    assert calls == []  # installed Chrome is there but does not work: do not wait for the next one
+
+    def port(**k):
+        calls.append("port")
+        raise B.NoBrowser("no answer")
+    with patched(B, port=port), patched(GB, _no_browser=[0.0, ""], throttle=lambda *a: None):
+        for _ in range(2):
+            raises(GP.PageError, GB.read, "u")
+    assert calls == ["port"]  # remembered: the next page of this search does not wait again
+
+
+def test_watch_keeps_browser_and_page_prices_apart():
+    import fare_watch as W
+    row = {"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}
+    for extra, want in (({}, "page"), ({"browser": True}, "browser")):
+        with patched(W, fares=lambda *a, **k: [{**row, **extra}]):
+            assert W.check("JFK", "LHR", IN)["source"] == want
 
 
 def test_filters_and_children_reach_the_page():

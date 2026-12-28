@@ -358,12 +358,26 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
     if not outs:
         raise PageError("the results page lists no outbound flight that fits")
     pairs, err, attempts, checked, failed = [], None, 3, 0, 0
+
+    def returns(ob):
+        """The plain page is faster and enough when it lists return flights; if not, use the browser."""
+        for b in ((False, True) if browser else (False,)):
+            try:
+                back = read_page(dep, arr, date, ret, selected=ob, attempts=attempts, **{**kw, "browser": b})["flights"]
+            except Refused:
+                raise
+            except PageError:
+                if b == browser:
+                    raise
+                continue
+            if b == browser or any(_is_return(ob, rb, ret) for rb in back):
+                return back
     todo = outs[:max(1, int(top_n))]
     for i, ob in enumerate(todo):
         if cheapest_only and pairs and min(rb.price for _, rb in pairs) <= ob.price:
             break
         try:
-            back = read_page(dep, arr, date, ret, selected=ob, attempts=attempts, **kw)["flights"]
+            back = returns(ob)
             if back and not any(_is_return(ob, rb, ret) for rb in back):
                 raise PageError("Google ignored the chosen outbound flight")
         except Refused as e:  # Google said stop: the outbounds left over are not checked
@@ -371,6 +385,9 @@ def search_page(dep, arr, date, ret=None, *, currency=None, adults=1, children=0
             break
         except Exception as e:
             err, failed, attempts = e, failed + 1, 1  # do not hammer a page that is blocking us
+            continue
+        if not back:  # Google priced a return trip with this flight, so there is at least one
+            err, failed = PageError("Google sent an empty return list for a flight that has a return price"), failed + 1
             continue
         checked += 1
         pairs += [(ob.model_copy(update={"price": rb.price, "currency": rb.currency or ob.currency}), rb)
@@ -403,6 +420,8 @@ def search_multi(legs, *, currency=None, adults=1, children=0, cabin="economy", 
                          and f.legs[0].departure_datetime.date().isoformat() == date]
                 if rows and not right:
                     raise PageError("Google ignored the chosen flights")
+                if n and not rows:  # Google priced a trip with these flights, so there is a next leg
+                    raise PageError("Google sent an empty list for the next leg")
             except Refused as e:
                 err, failed = e, failed + len(trips) - i
                 break

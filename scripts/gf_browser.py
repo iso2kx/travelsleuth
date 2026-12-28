@@ -22,6 +22,7 @@ from _common import fix_path, throttle, _BASE_GAP_S  # noqa: E402
 fix_path()
 import gf_page as gp  # noqa: E402
 
+_no_browser = [0.0, ""]  # until when no browser is tried again, and why
 _lock = threading.Lock()  # one page at a time, also when a scan uses several threads
 _START = re.compile(r'\[\s*\[\s*"wrb\.fr"')
 # Listens only: the page builds, signs and sends its own request.
@@ -121,20 +122,26 @@ def _load(url, timeout):
 
 
 def read(url, attempts=2, timeout=30):
-    """FlightResult rows that Google's page gets for this results-page URL. [] = Google answered with none."""
+    """FlightResult rows that Google's page gets for this results-page URL. [] = Google answered with none, also
+    when asked again: on 28 Dec 2026 a first answer was sometimes empty for a flight that had return flights."""
     import browser
     last = None
     with _lock:
         for i in range(max(1, attempts)):
             if time.time() < gp._refused_until[0]:
                 raise gp.Refused("Google refused an earlier request; not asked again for 10 minutes")
+            if time.time() < _no_browser[0]:
+                raise gp.PageError(_no_browser[1])
             throttle(_BASE_GAP_S)
             try:
-                return flights_of(_load(url, timeout))
+                rows = flights_of(_load(url, timeout))
+                if rows or i + 1 >= attempts:
+                    return rows
             except gp.Refused:
                 raise
             except browser.NoBrowser as e:
-                raise gp.PageError(f"this search needs a browser: {str(e).splitlines()[0]}") from None
+                _no_browser[:] = [time.time() + 600, f"this search needs a browser: {str(e).splitlines()[0]}"]
+                raise gp.PageError(_no_browser[1]) from None
             except gp.PageError as e:
                 last = e
             except (OSError, ValueError, KeyError) as e:  # the tab closed, or the browser stopped answering

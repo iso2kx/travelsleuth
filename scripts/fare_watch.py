@@ -57,7 +57,7 @@ def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None
     top = rows[0]
     fl = (top.get("flight_numbers") or (top.get("outbound") or {}).get("flight_numbers") or [])
     status = "partial" if top.get("incomplete") else "ok"
-    return {"status": status, "source": top.get("source") or "rpc", "price": float(top["price"]), "flights": fl, "rows": len(rows),
+    return {"status": status, "source": "browser" if top.get("browser") else top.get("source") or "rpc", "price": float(top["price"]), "flights": fl, "rows": len(rows),
             "link": top.get("flight_url") or top.get("book_url")}
 
 

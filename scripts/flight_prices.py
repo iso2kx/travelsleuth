@@ -224,15 +224,17 @@ def _flight_url(row, currency, ret_row=None, adults=1, children=0, cabin="econom
 
 def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
           cabin="economy", adults=1, children=0, stops=None, sort="cheapest",
-          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False):
+          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False,
+          quick=False):
     """Cheapest-first list of itinerary dicts.
 
     ret=None -> one-way; ret='YYYY-MM-DD' -> round-trip (each row gets 'outbound'
     + 'return' sub-dicts and the round-trip TOTAL as 'price'). dep/arr may be
     comma-separated for multi-airport. Results cached on disk for cache_ttl s.
 
-    Order (since 28 Dec 2026): Google's results page (gf_page.py), then the same page in a real browser
-    when the plain page lists fewer than 5 (gf_browser.py), then the old internal endpoint through fli. When the
+    Order (since 28 Dec 2026): Google's results page in a real browser (gf_browser.py), then the plain page
+    (gf_page.py), then the old internal endpoint through fli. quick=True (scans of many dates or places): the
+    plain page first, and the browser only when it lists fewer than 5 flights; it can miss a cheaper fare. When the
     page has answered, the old endpoint is asked once, for extra flights. use_page=False: old endpoint only.
     Rows carry source='page' (the shorter list) or 'rpc' (the old endpoint answered too), 'page_note', and
     'incomplete' when some outbound flights could not be read.
@@ -247,7 +249,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     check_dates(date, ret)
     check_party(adults, children)
     dep, arr = ",".join(airports(dep)), ",".join(airports(arr))
-    key = ("flights5", page_cheapest_only, rpc_first, dep, arr, date, ret, currency, max_hours, cabin, adults,
+    key = ("flights6", page_cheapest_only, rpc_first, quick, dep, arr, date, ret, currency, max_hours, cabin, adults,
            children, stops, sort, tuple(sorted((filters or {}).items())))
     fkw, time_r = build_filters(filters)
     hit = cache_get(key, ttl=cache_ttl)
@@ -274,7 +276,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
     if use_page:
         res, page_note, incomplete = _read_page(
             dep, arr, date, ret=ret, currency=currency, adults=adults, children=children, cabin=cabin, stops=stops,
-            max_hours=max_hours, filters=filters, cheapest_only=page_cheapest_only)
+            max_hours=max_hours, filters=filters, cheapest_only=page_cheapest_only, quick=quick)
     source = "page"
     if res is not None:  # the page answered: the old endpoint can only add flights, so ask it once at most
         import gf_page
@@ -319,7 +321,8 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
 
     page_info = {}
     if source == "page":
-        page_info = {**({"page_note": page_note} if page_note else {}), **({"incomplete": True} if incomplete else {})}
+        page_info = {**({"page_note": page_note} if page_note else {}), **({"incomplete": True} if incomplete else {}),
+                     **({"browser": True} if (page_note or "").startswith(_IN_BROWSER) else {})}
     book = _gflights_url(dep, arr, date, ret)
     rows = []
     for item in res:
@@ -361,7 +364,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         nf = {k: v for k, v in filters.items() if k != "bags"}
         base = fares(dep, arr, date, currency=currency, max_hours=max_hours, cabin=cabin,
                      adults=adults, children=children, stops=stops, sort=sort,
-                     cache_ttl=cache_ttl, filters=nf or None)
+                     cache_ttl=cache_ttl, filters=nf or None, use_page=use_page, quick=quick)
         if [x["price"] for x in base[:15]] == [x["price"] for x in rows[:15]]:
             for x in rows:
                 x["bags_ignored"] = True
@@ -388,19 +391,20 @@ def _merge(page, rpc):
     return list({**{key(i): i for i in rpc}, **{key(i): i for i in page or []}}.values())
 
 
-_FEW = 5  # the plain page listed 1 outbound flight for SIN-SPU on 28 Dec 2026; the browser got 13, and a lower fare
+_FEW = 5  # a plain page with fewer flights was often sent before Google had finished
+_IN_BROWSER = "read in a browser"
 
 
-def _read_page(dep, arr, date, ret=None, **kw):
-    """(rows, note, incomplete) from Google's results page: the plain page first, then the same page in a
-    real browser when the plain page lists fewer than _FEW flights. rows None = not known, and the note says
-    why. [] = the browser's answer lists nothing.
-    FTP_FLIGHT_BROWSER=off skips the browser."""
+def _read_page(dep, arr, date, ret=None, quick=False, **kw):
+    """(rows, note, incomplete) from Google's results page. The browser waits for Google's full list: on 28 Dec
+    2026 the plain page missed the cheapest fare on 7 of 18 searches (SIN-CDG 668, browser 619). So the
+    browser is first, and the plain page is used when it fails. quick: the plain page first, and the
+    browser only when that lists fewer than _FEW flights. rows None = not known, and the note says why.
+    [] = the browser's answer lists nothing. FTP_FLIGHT_BROWSER=off skips the browser."""
     import gf_page as gp
-    why, short = [], None  # short: the plain page's rows, when there are few
-    for browser in (False, True):
-        if browser and os.environ.get("FTP_FLIGHT_BROWSER", "").strip().lower() == "off":
-            break
+    off = os.environ.get("FTP_FLIGHT_BROWSER", "").strip().lower() == "off"
+    why, short, empty = [], None, False  # short: the plain page's rows, when there are few
+    for browser in (False,) if off else (False, True) if quick else (True, False):
         stats = {}
         try:
             rows = gp.search_page(dep, arr, date, ret=ret, stats=stats, browser=browser, **kw)
@@ -412,23 +416,28 @@ def _read_page(dep, arr, date, ret=None, **kw):
         except Exception as e:
             why.append(str(e)[:120] or type(e).__name__)
             continue
-        if not rows and not browser:  # the plain page is often sent before Google has found a flight
-            why.append("no flights listed")
+        if not rows:
+            if browser:
+                empty = True
+            elif not empty:
+                why.append("no flights listed")
             continue
-        if not rows and short is not None:
-            break
-        note = ["read in a browser"] if browser else []
+        note = [_IN_BROWSER] if browser else []
         if "checked" in stats:
             note.append(f"return flights read for {stats['checked']} of {stats['outbounds']} outbound flights, "
                         "cheapest first")
             if stats["failed"]:
                 note.append(f"{stats['failed']} could not be read, so a cheaper fare may be missing")
-        got = rows, "; ".join(note) or None, bool(stats.get("failed"))
-        if browser or stats.get("listed", 0) >= _FEW:
-            return got
-        short = got
+        failed = bool(stats.get("failed"))
+        if browser:
+            return rows, "; ".join(note), failed
+        if stats.get("listed", 0) >= _FEW:
+            if why:
+                note.append(f"the browser check failed, so a cheaper fare may be missing: {why[-1]}")
+            return rows, "; ".join(note) or None, failed
+        short = rows, "; ".join(note) or None, failed
     if short is None:
-        return None, "; ".join(why), False
+        return [] if empty else None, "; ".join(why), False
     rows, note, incomplete = short
     if why:
         note = "; ".join(filter(None, (note, f"few flights listed, and the browser check failed: {why[-1]}")))
@@ -449,7 +458,7 @@ def fares_flex(dep, arr, date, *, flex=3, **kw):
         if off < 0 and (base + timedelta(days=off)).date() < datetime.now().date():
             continue
         d = (base + timedelta(days=off)).strftime("%Y-%m-%d")
-        kw2 = dict(kw, page_cheapest_only=True)
+        kw2 = dict(kw, page_cheapest_only=True, quick=True)
         if ret_base:
             kw2["ret"] = (ret_base + timedelta(days=off)).strftime("%Y-%m-%d")
         try:

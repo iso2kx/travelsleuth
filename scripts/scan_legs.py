@@ -17,7 +17,7 @@ def scan(legs, currency=None, max_hours=42, quiet=False):
     for dep, arr, date in legs:
         tag = "%s->%s %s" % (dep, arr, date)
         try:
-            rows = fares(dep, arr, date, currency=currency, max_hours=max_hours, cache_ttl=0)
+            rows = fares(dep, arr, date, currency=currency, max_hours=max_hours, cache_ttl=0, quick=True)
         except SearchBackendError as e:
             # The whole point: this is NOT "no flights".
             say("%-28s FAULT %s - UNKNOWN, retry later" % (tag, str(e)[:200]))

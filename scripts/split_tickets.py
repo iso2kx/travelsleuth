@@ -71,7 +71,7 @@ def _codes(spec):
 def _leg_fares(*a, **kw):
     """_safe_fares for a hub leg: a hub that Google does not know is skipped, not fatal."""
     try:
-        return _safe_fares(*a, **kw)
+        return _safe_fares(*a, quick=True, **kw)  # many hubs: the fast list
     except InputError as e:
         return [], str(e)
 
