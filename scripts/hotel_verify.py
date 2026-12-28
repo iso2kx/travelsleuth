@@ -32,6 +32,7 @@ import json, urllib.request, socket, base64, os, struct, time, urllib.parse, re,
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
                      normalize_currency, parse_amount, run_cli)
+import transport  # noqa: E402
 
 # "8-Bed Female Room" is a dorm; "2-Bedroom Apartment" and "3-Bed Apartment" are not
 DORM = re.compile(r"bed in|dormitory|\bdorm\b|\bbunk\b|mixed dorm|capsule|\bpod\b|"
@@ -1328,8 +1329,9 @@ _UA = "travelsleuth/1.0 (hotel_verify landmark distance)"
 
 
 def _http_json(url, timeout=12):
-    req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    return json.load(urllib.request.urlopen(req, timeout=timeout))
+    return transport.request_json(
+        url, source="osm",
+        policy=transport.HttpPolicy(retries=1, timeout=timeout, headers={"User-Agent": _UA}))
 
 
 def _geocode(query, cache_ttl=2592000):
