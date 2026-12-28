@@ -224,17 +224,17 @@ def _flight_url(row, currency, ret_row=None, adults=1, children=0, cabin="econom
 
 def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
           cabin="economy", adults=1, children=0, stops=None, sort="cheapest",
-          retries=4, cache_ttl=3600, page_fallback=True, filters=None):
+          retries=4, cache_ttl=3600, page_fallback=True, filters=None, rpc_first=False):
     """Cheapest-first list of itinerary dicts.
 
     ret=None -> one-way; ret='YYYY-MM-DD' -> round-trip (each row gets 'outbound'
     + 'return' sub-dicts and the round-trip TOTAL as 'price'). dep/arr may be
     comma-separated for multi-airport. Results cached on disk for cache_ttl s.
 
-    page_fallback: when every RPC retry hits the gRPC fault envelope, read
-    Google's public results page instead (gf_page.py). Works for one-way and
-    return trips (return pins the outbound and expands the top candidates).
-    Rows then carry source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
+    The public results page (gf_page.py) is the default transport for one-way
+    and return searches. The fli RPC is still used when filters need it, or when
+    rpc_first=True, and as a fallback if the page has no rows. Page rows carry
+    source='page' (fewer rows - page shows ~10-140 vs RPC ~100+).
 
     Returns [] ONLY when Google answered and listed nothing. Raises SearchBackendError when Google
     faulted, and its subclass SearchUnavailable when the search did not complete (offline, HTTP
@@ -270,12 +270,21 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         errs = e.errors() if hasattr(e, "errors") else []
         raise InputError("; ".join(x["msg"].replace("Value error, ", "") for x in errs) or str(e)) from None
     res = None
+    source = "rpc"
     backend_err = None  # last HTTP-200 gRPC envelope or failed request, if any
-    if page_fallback and children == 0 and _rpc_tripped():
+    page_tried = False
+    # The public page is the default: the fli RPC needs a browser-signed header since 2026-08.
+    if page_fallback and children == 0 and not rpc_first:
+        page_tried = True
+        res = _page_fallback(dep, arr, date, ret=ret, currency=currency, adults=adults,
+                             cabin=cabin, stops=stops, top_n=5)
+        if res:
+            source = "page"
+    if res is None and page_fallback and children == 0 and _rpc_tripped():
         # Circuit breaker: the RPC faulted within the last _TRIP_S seconds. Incidents
         # hit every route at once, so skip the ~30 s retry/backoff and go to the page.
         retries = 1
-    for attempt in range(retries):
+    for attempt in range(retries if res is None else 0):
         throttle()  # process-wide pacing so batch loops don't trip the limiter
         try:
             res = SearchFlights().search(flt, currency=currency)
@@ -298,8 +307,8 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             pace_fault()
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
-    source = "rpc"
-    if not res and backend_err is not None and page_fallback and children == 0:
+    source = "page" if res is not None else "rpc"
+    if not res and backend_err is not None and page_fallback and children == 0 and not page_tried:
         # RPC is in a gRPC-13 incident (or unreachable). The public results page is a separate
         # Google surface that kept serving during the 2026-11-05 incident and now also carries
         # round-trip rows (via pinned outbound pages).
@@ -329,7 +338,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             if max_hours is not None and dur > max_hours * 60:
                 continue
             rows.append({"price": total, "outbound": ob, "return": rb,
-                         "dur_min": dur, "book_url": book,
+                         "dur_min": dur, "book_url": book, "source": source,
                          "flight_url": _flight_url(ob, currency, rb, adults, children, cabin)})
         else:
             r = item
@@ -356,8 +365,7 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         if [x["price"] for x in base[:15]] == [x["price"] for x in rows[:15]]:
             for x in rows:
                 x["bags_ignored"] = True
-    if source != "page":  # the thin page list must not hide the full list once the RPC recovers
-        cache_set(key, rows)
+    cache_set(key, rows)
     return rows
 
 
@@ -477,6 +485,7 @@ def _main(argv):
     ap.add_argument("--insight", action="store_true",
                     help="add Google's low/typical/high price level (+1 page GET)")
     ap.add_argument("--history", action="store_true", help="with --insight: price history line")
+    ap.add_argument("--rpc", action="store_true", help="try the fli RPC first for deeper one-way results")
     g = ap.add_argument_group("Google-side filters (fli native)")
     g.add_argument("--carry-on", action="store_true", help="price includes 1 carry-on (fees added)")
     g.add_argument("--bags", type=int, default=0, help="checked bags; Google adds fees to price")
@@ -504,7 +513,7 @@ def _main(argv):
     stops = "nonstop" if a.nonstop else None
     common = dict(ret=a.ret, currency=cur, max_hours=a.max_hours, cabin=a.cabin,
                   adults=a.adults, children=a.children, stops=stops, sort=a.sort,
-                  cache_ttl=0 if a.no_cache else 3600)
+                  cache_ttl=0 if a.no_cache else 3600, rpc_first=a.rpc)
     flt = {k: v for k, v in {
         "carry_on": a.carry_on, "bags": a.bags, "alliance": a.alliance, "airlines": a.airlines,
         "exclude_airlines": a.exclude_airlines, "via": a.via, "max_layover_h": a.max_layover,
@@ -597,9 +606,8 @@ def _run(a, cur, common):
         print("⚠️ BAGS IGNORED: Google has no checked-bag data on this route - prices EXCLUDE the bag. "
               f"Bag fee per flight: python3 scripts/kiwi.py {a.dep} {a.arr} {a.date} --bags 1 --currency {cur}")
     if rows[0].get("source") == "page":
-        print("ℹ️ RPC in a Google fault window - rows read from the public results page "
-              "(fewer itineraries than usual). For a fuller list now: "
-              f"python3 scripts/best_fares.py {a.dep} {a.arr} {a.date} --currency {cur}")
+        print("ℹ️ Rows read from Google's public results page (fewer itineraries than the old RPC). "
+              "Add --rpc to try the deeper RPC path.")
     if a.insight:
         print(insight_line(ins))
         if a.history and ins and "error" not in ins:

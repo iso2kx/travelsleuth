@@ -279,7 +279,7 @@ def test_offline_is_not_an_empty_route():
         def search(self, *a, **k):
             return None
     with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None):
-        assert F.fares("JFK", "LHR", IN, cache_ttl=0) == []  # Google answered: really empty
+        assert F.fares("JFK", "LHR", IN, cache_ttl=0, page_fallback=False, rpc_first=True) == []  # Google answered: really empty
 
 
 def test_flex_keeps_the_good_days():
