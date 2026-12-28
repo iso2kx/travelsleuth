@@ -32,7 +32,8 @@ def google(dep, arr, date, ret, o):
                     "to": ob.get("arrival_code"), "airline": ob["airlines"],
                     "self_transfer": bool(ob.get("self_transfer") or (rb or {}).get("self_transfer")),
                     "book_url": r.get("flight_url") or r["book_url"], "page": r.get("source") == "page",
-                    "page_note": r.get("page_note"), "direct": True})
+                    "page_note": r.get("page_note"), "browser": r.get("browser"),
+                    "incomplete": r.get("incomplete"), "direct": True})
     return out
 
 

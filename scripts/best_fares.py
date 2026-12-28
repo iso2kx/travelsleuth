@@ -145,9 +145,12 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                 results[name], secs = fut.result(timeout=240)
                 note = "ok"
                 if name == "google" and any(r.get("page") for r in results[name]):
-                    note = "partial: Google's results page lists fewer flights"
-                    if results[name][0].get("page_note"):
-                        note += "; " + results[name][0]["page_note"]
+                    first = results[name][0]
+                    note = first.get("page_note") or ""
+                    if not first.get("browser"):
+                        note = "partial: Google's plain results page lists fewer flights" + (note and "; " + note)
+                    elif first.get("incomplete"):
+                        note = "partial: " + note
                 if name == "wego" and o.get("_wego_partial"):
                     note = "wego partial: stopped before Wego finished (budget or results stable), cheaper sellers may be missing"
                 hidden = sum(not r.get("direct") for r in results[name]) if name == "wego" and direct_only else 0

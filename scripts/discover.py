@@ -199,7 +199,7 @@ def discover(origin, date, *, ret=None, regions=None, dests=None, currency=None,
                     "plus_days": best.get("plus_days", 0),
                     "book_url": best.get("book_url"),
                 }
-            row["partial"] = best.get("source") == "page"
+            row["partial"] = best.get("source") == "page" and not best.get("browser")
             if max_price is not None and row["price"] > max_price:
                 row = None
         if on_progress:

@@ -626,7 +626,7 @@ def _run(a, cur, common):
         if a.json:
             print(json.dumps({"route": f"{a.dep}->{a.arr}", "flex": a.flex,
                               "by_price": [{"date": d, "price": p} for d, p, _ in scan],
-                              "partial_days": [d for d, _, r in scan if r.get("source") == "page"],
+                              "partial_days": [d for d, _, r in scan if r.get("source") == "page" and not r.get("browser")],
                               "failed_days": fares_flex.failed},
                              ensure_ascii=False)); return 0 if scan else 1
         print(f"{a.dep}->{a.arr} flex ±{a.flex}d around {a.date}  ({cur}, cheapest day first)")
@@ -634,7 +634,7 @@ def _run(a, cur, common):
             star = "  ⭐cheapest" if (d, p, r) == scan[0] else ""
             print(f"  {d}  {cur} {int(p):>6}  ({_hm(r['dur_min'])}, "
                   f"{(r.get('outbound') or r).get('airlines', '')}){star}")
-        if any(r.get("source") == "page" for _, _, r in scan):
+        if any(r.get("source") == "page" and not r.get("browser") for _, _, r in scan):
             print("ℹ️ Read from Google's thin results page, which lists fewer flights: a cheaper fare may be missing")
         if fares_flex.failed:
             print(f"⚠️ no answer from Google for {', '.join(fares_flex.failed)}: a cheaper day may be missing")
@@ -663,7 +663,8 @@ def _run(a, cur, common):
         print("⚠️ BAGS IGNORED: Google has no checked-bag data on this route - prices EXCLUDE the bag. "
               f"Bag fee per flight: python3 scripts/kiwi.py {a.dep} {a.arr} {a.date} --bags 1 --currency {cur}")
     if rows[0].get("source") == "page":
-        print("ℹ️ Read from Google's results page, which lists fewer flights. For more sources: "
+        plain = "" if rows[0].get("browser") else ", which lists fewer flights"
+        print(f"ℹ️ Read from Google's {'plain ' if plain else ''}results page{plain}. For more sources: "
               f"python3 scripts/best_fares.py {a.dep} {a.arr} {a.date}{' ' + a.ret if a.ret else ''} --currency {cur}")
         if rows[0].get("page_note"):
             print(f"ℹ️ {rows[0]['page_note']}")

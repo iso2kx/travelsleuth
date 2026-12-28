@@ -185,6 +185,10 @@ def test_hidden_agency_fares_and_page_note():
     r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")
     note = r["sources"]["google"]["note"]
     assert note.startswith("partial") and "1 could not be read" in note, note
+    for extra, want in (({}, "read in a browser"), ({"incomplete": True}, "partial: read in a browser")):
+        fake_sources([row(["BA112"], 290.0, page=True, browser=True, page_note="read in a browser", **extra)], [], [])
+        note = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")["sources"]["google"]["note"]
+        assert note == want, note  # the browser has the full list
 
 
 def test_flight_key():
