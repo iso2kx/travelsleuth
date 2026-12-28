@@ -1550,6 +1550,36 @@ def test_slow_answer_is_read_when_the_list_is_complete():
             assert want in str(e), e
 
 
+def test_only_our_own_browser_window_is_hidden():
+    import tempfile
+    import browser as B
+    hid, up = [], {"Browser": "x"}
+    proc = type("Proc", (), {"pid": 77, "terminate": lambda self: None})()
+    with tempfile.TemporaryDirectory() as tmp, patched(B, _hide_icon=lambda pid, wait=0: hid.append(pid), _version=lambda *a, **k: up), \
+            patched(B.subprocess, Popen=lambda *a, **k: proc), patched(B.tempfile, gettempdir=lambda: tmp), \
+            patched(B.sys, platform="win32"):
+        assert B._launch("chrome")[0] and hid == [77], hid
+        assert B._launch("chrome")[0] and hid == [77], hid  # found again: hidden already
+
+    def answers(*urls):
+        left = list(urls)
+
+        def run(cmd, **k):
+            url = left.pop(0) if "cdp-url" in cmd else ""
+            return subprocess.CompletedProcess(cmd, 0 if url else 1, url, "")
+        return run
+    ws = "ws://127.0.0.1:5/devtools/browser/x"
+    for urls, want in ((("", ws), [88]), ((ws,), [])):  # started now, or open since an earlier call
+        hid.clear()
+        with patched(B, _hide_icon=lambda pid, wait=0: hid.append(pid), _browser_pid=lambda base: 88), \
+                patched(B.shutil, which=lambda n: "agent-browser"), patched(B.subprocess, run=answers(*urls)):
+            assert B._agent_browser() == "http://127.0.0.1:5" and hid == want, (urls, hid)
+    hid.clear()
+    with patched(B, _hide_icon=lambda pid, wait=0: hid.append(pid), _from_setting=lambda: "9222", _version=lambda *a, **k: up):
+        assert B.find()[1] == "your setting" and hid == []
+    assert B._hide_icon(None) is False
+
+
 def test_only_our_own_browser_is_closed():
     import browser as B
     v = {"Browser": "x"}

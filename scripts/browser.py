@@ -10,8 +10,9 @@ Order (the first that answers wins):
   4. An installed Chrome, Chromium or Edge: started with the tool's own profile in an off-screen
      window (never your everyday profile). The profile is kept between runs, in the temp folder.
 
-A browser from step 2 or 4 is closed when the script ends: an off-screen window still has a taskbar icon.
-It stays open only while another script has a page open in it. A browser from step 1 or 3 is never closed.
+On Windows, the window of a browser from step 2 or 4 is taken off the taskbar and out of Alt-Tab; the icon can
+show for a moment at the start. That browser is closed when the script ends, unless another script has a page
+open in it. A browser from step 1 or 3 is never hidden or closed.
 
 Flight searches (gf_browser.py) use step 4 before step 2. In a test on 28 Dec 2026, Google's flight page
 showed fares in 16 of 16 loads in the installed Chrome, and in 5 of 16 loads in agent-browser.
@@ -99,6 +100,66 @@ def _from_setting():
     return os.environ.get("FTP_CDP_URL", "").strip()
 
 
+def _hide_icon(pid, wait=0.0):
+    """Windows: take the windows of process `pid` off the taskbar and out of Alt-Tab, by marking them as tool
+    windows. Waits up to `wait` s for the first window. The page still counts as visible, so it loads as usual.
+    True when a window was changed. A failure only means that the icon stays."""
+    if sys.platform != "win32" or not pid:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        u = ctypes.WinDLL("user32")
+        proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)  # 32-bit Python has only the second name
+        put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+        u.EnumWindows.argtypes = [proc, wt.LPARAM]
+        u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        u.IsWindowVisible.argtypes = [wt.HWND]
+        u.GetWindow.argtypes, u.GetWindow.restype = [wt.HWND, wt.UINT], wt.HWND
+        u.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        get.argtypes, get.restype = [wt.HWND, ctypes.c_int], ctypes.c_ssize_t
+        put.argtypes, put.restype = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
+        exstyle, tool, app, owner = -20, 0x80, 0x40000, 4
+        found = []
+
+        def each(h, _):
+            p = wt.DWORD()
+            u.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value == pid and u.IsWindowVisible(h):
+                ex = get(h, exstyle)
+                if ex & app or (not u.GetWindow(h, owner) and not ex & tool):  # Windows' rule for a taskbar icon
+                    found.append(h)
+            return True
+        callback, end = proc(each), time.time() + wait
+        while True:
+            u.EnumWindows(callback, 0)
+            if found or time.time() >= end:
+                break
+            time.sleep(0.05)
+        for h in found:
+            u.ShowWindow(h, 0)
+            put(h, exstyle, (get(h, exstyle) | tool) & ~app)
+            u.ShowWindow(h, 8)  # show it again without taking the focus
+        return bool(found)
+    except Exception:
+        return False
+
+
+def _browser_pid(base):
+    """Process id of the browser at `base`, or None."""
+    try:
+        import hotel_verify as hv
+        s = hv._ws(_version(base), port_of(base))
+        try:
+            info = hv._mk(s)("SystemInfo.getProcessInfo")["result"]["processInfo"]
+        finally:
+            s.close()
+        return next((p["id"] for p in info if p["type"] == "browser"), None)
+    except Exception:
+        return None
+
+
 def _agent_browser():
     exe = shutil.which("agent-browser")
     if not exe:
@@ -116,6 +177,8 @@ def _agent_browser():
         ab("--headed", "--args", OFFSCREEN, "open", "about:blank")
         r = ab("get", "cdp-url", timeout=15)
         url = (r.stdout or "").strip().splitlines()[-1:] if r.returncode == 0 else []
+        if url and url[0].startswith("ws"):
+            _hide_icon(_browser_pid(_base(url[0])), wait=2)
     if url and url[0].startswith("ws"):
         return _base(url[0])
     return None
@@ -170,6 +233,7 @@ def _launch(exe):
     else:
         kw["start_new_session"] = True
     proc = subprocess.Popen(args, **kw)
+    _hide_icon(getattr(proc, "pid", None), wait=3)
     base = f"http://127.0.0.1:{port}"
     for _ in range(20):
         time.sleep(0.5)
