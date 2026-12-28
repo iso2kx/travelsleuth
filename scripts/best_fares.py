@@ -236,7 +236,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                 results[name], secs = fut.result(timeout=240)
                 note = "ok"
                 if name == "google" and any(r.get("page") for r in results[name]):
-                    note = "partial: Google RPC faulted, read its thin results page"
+                    note = "partial: Google's results page lists fewer flights"
                     if results[name][0].get("page_note"):
                         note += "; " + results[name][0]["page_note"]
                 if name == "wego" and o.get("_wego_partial"):

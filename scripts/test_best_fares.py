@@ -202,6 +202,8 @@ def test_watch_rules():
     ok = fw.check("JFK", "LHR", "2027-03-10")
     assert ok["status"] == "ok" and calls["ttl"] == 0, (ok, calls)  # never cached
     calls["next"] = [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}]
+    assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "ok"
+    calls["next"] = [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page", "incomplete": True}]
     assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "partial"
     calls["next"] = []
     assert fw.check("JFK", "LHR", "2027-03-10")["status"] == "empty"
@@ -214,7 +216,7 @@ def test_watch_rules():
     # CLI: degraded checks are NOT written; ok checks are; new low alerts (exit 3)
     d = tempfile.mkdtemp()
     hist = os.path.join(d, "h.jsonl")
-    fw.fares = lambda *a, **k: [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page"}]
+    fw.fares = lambda *a, **k: [{"price": 250.0, "flight_numbers": ["BA112"], "source": "page", "incomplete": True}]
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 2 and not os.path.exists(hist)
     fw.fares = lambda *a, **k: [{"price": 300.0, "flight_numbers": ["BA112"], "source": "rpc"}]
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 0
@@ -222,6 +224,10 @@ def test_watch_rules():
     assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == 3
     lines = [json.loads(x) for x in open(hist, encoding="utf-8")]
     assert [x["price"] for x in lines] == [300.0, 280.0], lines
+    # the results page is another list: its first price is recorded, but it is no "new low" against the old one
+    for price, code in ((270.0, 0), (260.0, 3)):
+        fw.fares = lambda *a, **k: [{"price": price, "flight_numbers": ["BA112"], "source": "page"}]
+        assert fw._main(["JFK", "LHR", "2027-03-10", "--file", hist]) == code, price
 
 
 def test_return_flex_kiwi_nights():

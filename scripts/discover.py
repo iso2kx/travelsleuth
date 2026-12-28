@@ -303,7 +303,7 @@ def _main(argv):
         print(f"{i:>2} {cur+' '+str(int(r['price'])):>9}  {r['dest']:<4} {ns:>4} "
               f"{_hm(r['dur_min']):>8}  {r['city'][:14]:<14} {r['airlines']}")
     if any(r["partial"] for r in rows):
-        print("ℹ️ Google RPC faulted: some prices come from its thin results page, so a cheaper fare may be missing")
+        print("ℹ️ Read from Google's thin results page, which lists fewer flights: a cheaper fare may be missing")
     print(f"\n{fx_note(cur)}  Booking links per dest via flight_prices --detail / the row's book_url.")
     print(f"top pick: {rows[0]['city']} ({rows[0]['dest']}) {cur} {int(rows[0]['price'])}  {rows[0]['book_url']}")
     return 0

@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """Price a single MULTI-CITY ticket (one PNR, multiple legs) via the `fli` library.
 
-fli prices multi-city NATIVELY through Google's internal API:
-pass N FlightSegments + TripType.MULTI_CITY and it returns the itinerary TOTAL
-(both/all long-hauls on one ticket), no browser at all.
+First source: Google's own page in a real browser (gf_browser.py), because the plain page has no
+multi-city rows. When no browser works, fli asks Google's internal API (N FlightSegments +
+TripType.MULTI_CITY), which fails often since August 2026. Both give the itinerary TOTAL on one ticket.
 
 CLI:
     python multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20 --currency USD
@@ -49,6 +49,7 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
     """legs = [(dep, arr, 'YYYY-MM-DD'), ...] -> raw fli result list (tuples per itinerary), or None when
     Google answered with no itinerary. Raises SearchBackendError when the search did not complete."""
     currency = _cur(currency)
+    multicity.note = None
     for (_, _, d0), (_, _, d1) in zip(legs, legs[1:]):
         check_dates(d0, d1)
     check_dates(legs[0][2])
@@ -62,7 +63,21 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
         sort_by=SortBy.CHEAPEST,
         show_all_results=True,
     )
-    err = None
+    err = page_err = None
+    if os.environ.get("FTP_FLIGHT_BROWSER", "").strip().lower() != "off":
+        import gf_page as gp
+        stats = {}
+        try:
+            res = gp.search_multi(legs, currency=currency, adults=adults, children=children, cabin=cabin, stats=stats)
+            multicity.note = f"after each leg, only the {stats['followed']} cheapest choices were followed"
+            if stats["failed"]:
+                multicity.note += f"; {stats['failed']} could not be read, so a cheaper trip may be missing"
+            return res
+        except gp.Refused as e:  # Google said stop
+            raise SearchUnavailable(e) from None
+        except gp.PageError as e:
+            page_err = str(e)[:160]
+            print("  browser:", page_err, file=sys.stderr)
     for i in range(retries):
         throttle()  # same process-wide pacing as flight_prices: rapid Google hits return empty
         try:
@@ -81,6 +96,8 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
         if i < retries - 1:
             backoff(i)  # jittered exponential instead of a fixed 5 s sleep
     if err:
+        if page_err:
+            err.args = (f"{err} Browser: {page_err}.",)
         raise err
     return None
 
@@ -88,9 +105,9 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
 def itineraries(legs, currency=None, **party):
     """Return [(total_price, [FlightResult per leg]), ...] sorted cheapest-first.
 
-    KEY: each result item is a tuple of FlightResult (one per leg); the itinerary
-    TOTAL price is reported on each leg's .price field (same value) — read it from
-    the first leg. Filter out price-less entries.
+    KEY: each result item is a tuple of FlightResult (one per leg). A leg's .price is the cheapest
+    total WITH the flights chosen up to that leg, so only the LAST leg's price is the total of this
+    exact itinerary. Entries without it are left out.
     """
     currency = _cur(currency)
     res = multicity(legs, currency=currency, **party)
@@ -99,10 +116,9 @@ def itineraries(legs, currency=None, **party):
     out = []
     for item in res:
         lrs = list(item)
-        prices = [lr.price for lr in lrs if lr.price is not None]
-        if not prices:
+        if lrs[-1].price is None:
             continue
-        out.append((prices[0], lrs))
+        out.append((lrs[-1].price, lrs))
     out.sort(key=lambda x: x[0])
     return out
 
@@ -205,7 +221,7 @@ def _main(argv):
 
     def _payload(rows):
         return {"legs": [" -> ".join(x) for x in legs], "currency": a.currency,
-                "adults": a.adults, "children": a.children, "cabin": a.cabin,
+                "adults": a.adults, "children": a.children, "cabin": a.cabin, "note": multicity.note,
                 "itineraries": [{"total": t, "legs": [_leg_json(lr) for lr in lrs]}
                                 for t, lrs in rows[:a.top]]}
 
@@ -244,6 +260,8 @@ def _main(argv):
             else:
                 print(f"    leg{i}: {_leg_str(lr)}")
         print()
+    if multicity.note:
+        print(f"ℹ️ {multicity.note}")
     return 0
 
 

@@ -5,10 +5,11 @@ Rules (adapted 2026-12-11 from the fare-watch skill in
 github.com/mtnrabi/travel-agent-skills, by FlightPowers):
   1. Never use a cached fare: every run asks Google live (cache_ttl=0).
   2. Never record a degraded check as a data point. Only status "ok" rows go
-     into the history. "fault" (Google error), "partial" (Google's thin
-     fallback page) and "empty" (no rows, not verified) are reported, not saved.
+     into the history. "fault" (Google error), "partial" (some of the flights could
+     not be read) and "empty" (no rows, not verified) are reported, not saved.
   3. Alert on the recorded history only, so one bad check cannot fake a drop. A "new low" compares
-     only checks in the same currency, for the same party and with the same filters.
+     only checks in the same currency, for the same party, with the same filters and from the same
+     Google list ("source": the results page, or the old endpoint "rpc"), because their prices can differ.
 
 History: one JSON line per ok check in
   ~/.local/share/travelsleuth/fare_watch/<DEP>-<ARR>-<DATE>[-<RET>].jsonl  (or --file)
@@ -55,8 +56,8 @@ def check(dep, arr, date, ret=None, *, currency=None, stops=None, max_hours=None
         return {"status": "empty", "error": "no rows (not verified empty; run scan_legs.py)"}
     top = rows[0]
     fl = (top.get("flight_numbers") or (top.get("outbound") or {}).get("flight_numbers") or [])
-    status = "partial" if top.get("source") == "page" else "ok"
-    return {"status": status, "price": float(top["price"]), "flights": fl, "rows": len(rows),
+    status = "partial" if top.get("incomplete") else "ok"
+    return {"status": status, "source": top.get("source") or "rpc", "price": float(top["price"]), "flights": fl, "rows": len(rows),
             "link": top.get("flight_url") or top.get("book_url")}
 
 
@@ -105,7 +106,7 @@ def _main(argv):
               adults=a.adults, children=a.children, cabin=a.cabin)
     label = f"{a.dep.upper()}->{a.arr.upper()} {a.date}" + (f" / {a.ret}" if a.ret else "")
     if r["status"] != "ok":
-        detail = r.get("error") or f"cheapest {cur} {r.get('price', 0):.0f} from Google's thin page"
+        detail = r.get("error") or f"cheapest {cur} {r.get('price', 0):.0f} but some flights could not be read"
         msg = f"FARE WATCH {label}: {r['status'].upper()} - not recorded ({detail})"
         if a.json:
             print(json.dumps({"route": f"{a.dep.upper()}->{a.arr.upper()}", "date": a.date, "ret": a.ret,
@@ -114,15 +115,18 @@ def _main(argv):
         else:
             print(msg)
         return 2
-    past = [h for h in history(path) if h.get("currency", cur) == cur
-            and h.get("search", "1ad/economy") == search]
+    source = r.get("source") or "rpc"
+    alike = [h for h in history(path) if h.get("currency", cur) == cur
+             and h.get("search", "1ad/economy") == search]
+    past = [h for h in alike if h.get("source", "rpc") == source]  # older rows have no "source": all were rpc
     prev_low = min((h["price"] for h in past), default=None)
     unwritten = ""
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "price": r["price"], "currency": cur,
-                                "search": search, "flights": r["flights"], "rows": r["rows"]}) + "\n")
+                                "search": search, "flights": r["flights"], "rows": r["rows"],
+                                "source": source}) + "\n")
     except OSError as e:  # a full disk must not hide an alert
         unwritten = f" (HISTORY NOT WRITTEN: {type(e).__name__}: {e})"
     alert = []
@@ -131,6 +135,8 @@ def _main(argv):
     if prev_low is not None and r["price"] < prev_low:
         alert.append(f"new low (was {prev_low:.0f})")
     trend = "" if prev_low is None else f", low so far {min(prev_low, r['price']):.0f} over {len(past) + 1} checks"
+    if alike and not past:
+        trend = f", first check from this Google list ({len(alike)} older checks used another one and are not compared)"
     who = "" if search == "1ad/economy" else f" [{search}]"
     msg = (f"FARE WATCH {label}: {cur} {r['price']:.0f}{who} {'/'.join(r['flights'])}{trend}"
            + (f" - ALERT: {'; '.join(alert)}" if alert else "")

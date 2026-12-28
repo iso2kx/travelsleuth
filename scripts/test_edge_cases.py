@@ -21,6 +21,7 @@ TMP = tempfile.mkdtemp()
 os.environ["FTP_SETTINGS"] = os.path.join(TMP, "settings.json")
 os.environ["FTP_NO_SETUP"] = "1"
 os.environ["FTP_MIN_GAP_S"] = "0"
+os.environ["FTP_FLIGHT_BROWSER"] = "off"
 for _k in ("FTP_CURRENCY", "FTP_COUNTRY", "FTP_SITE", "FTP_ADULTS", "FTP_CHILDREN", "FTP_CDP_URL"):
     os.environ.pop(_k, None)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -278,7 +279,8 @@ def test_offline_is_not_an_empty_route():
     class Empty:
         def search(self, *a, **k):
             return None
-    with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None):
+    with patched(F, SearchFlights=Empty, backoff=lambda *a, **k: None, throttle=lambda *a, **k: None), \
+            patched(gf_page, read_page=lambda *a, **k: {"flights": []}):
         assert F.fares("JFK", "LHR", IN, cache_ttl=0) == []  # Google answered: really empty
 
 
@@ -1222,7 +1224,9 @@ def test_cheapest_only_reads_fewer_pages():
     rows, asked = _rt_fares(outs, backs, page_cheapest_only=True)
     assert rows[0]["price"] == 252.0 and asked == ["1", "2"], asked
     with patched(W, fares=lambda *a, **k: rows if k["page_cheapest_only"] else None):
-        assert W.check("JFK", "LAS", IN, OUT)["status"] == "partial"  # a thin list must not look complete
+        assert W.check("JFK", "LAS", IN, OUT)["status"] == "ok"
+    with patched(W, fares=lambda *a, **k: [{**rows[0], "incomplete": True}]):
+        assert W.check("JFK", "LAS", IN, OUT)["status"] == "partial"  # unread flights must not look complete
     seen = []
     with patched(F, fares=lambda *a, **k: seen.append(k["page_cheapest_only"]) or rows):
         F.fares_flex("JFK", "LAS", IN, flex=1, ret=OUT)
@@ -1293,6 +1297,107 @@ def test_tfs_names_the_chosen_outbound():
     ob = _flight("B6", "411", "JFK", "LAS", IN, 257.0)
     plain, chosen = (base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LAS", IN, OUT, selected=s) + "==") for s in (None, ob))
     assert b"411" in chosen and b"411" not in plain
+
+
+def test_order_page_browser_old_endpoint():
+    import flight_prices as F
+    import gf_page as GP
+    a, b = _flight("B6", "411", "JFK", "LAS", IN, 129.0), _flight("AA", "28", "JFK", "LAS", IN, 150.0)
+
+    def run(plain, browser=None, rpc=None, switch="on", **kw):
+        asked = []
+
+        def page(*x, browser=False, **k):
+            asked.append("browser" if browser else "plain")
+            got = now[browser]
+            if isinstance(got, Exception):
+                raise got
+            return {"flights": got}
+        now = {False: plain, True: browser}
+
+        class Rpc:
+            def search(self, *x, **k):
+                asked.append("rpc")
+                if rpc is None:
+                    raise _common.SearchBackendError(13, 94)
+                return rpc
+        os.environ["FTP_FLIGHT_BROWSER"] = switch
+        try:
+            with patched(F, SearchFlights=Rpc, backoff=lambda *x: 0, throttle=lambda *x: None, _RPC_FAULT_AT=[0.0]), \
+                    patched(GP, read_page=page):
+                return F.fares("JFK", "LAS", IN, currency="USD", cache_ttl=0, retries=2, **kw), asked
+        except _common.SearchBackendError as e:
+            return e, asked
+        finally:
+            os.environ["FTP_FLIGHT_BROWSER"] = "off"
+    rows, asked = run([a])
+    assert [r["price"] for r in rows] == [129.0] and rows[0]["source"] == "page" and asked == ["plain", "rpc"], (rows, asked)
+    assert run([a], page_cheapest_only=True)[1] == ["plain"]
+    rows, asked = run([], [a])
+    assert rows[0]["price"] == 129.0 and "browser" in rows[0]["page_note"] and asked[:2] == ["plain", "browser"], asked
+    assert run([], [])[0] == []  # the browser waited for Google's full answer: really empty
+    for err in (run([], switch="off")[0], run(GP.PageError("x"), GP.PageError("no browser here"))[0]):
+        assert isinstance(err, _common.SearchBackendError), err
+    assert "no browser here" in str(err)
+    rows, _ = run([a], rpc=[_flight("B6", "411", "JFK", "LAS", IN, 199.0), b])  # both answer: the page's price wins
+    assert [(r["price"], r["source"]) for r in rows] == [(129.0, "rpc"), (150.0, "rpc")], rows
+    err, asked = run(GP.Refused("refused"))
+    assert isinstance(err, _common.SearchBackendError) and asked == ["plain"], (err, asked)  # no other way in
+
+
+def test_filters_and_children_reach_the_page():
+    import base64
+    import gf_page as GP
+
+    def token(**k):
+        return base64.urlsafe_b64decode(GP.encode_tfs("JFK", "LHR", IN, **k) + "==")
+    for f, want in (({"alliance": "star"}, b"STAR_ALLIANCE"), ({"airlines": "vs"}, b"VS"), ({"via": "DUB"}, b"DUB"),
+                    ({"bags": 1}, b"\x6a\x04\x10\x00\x18\x01"), ({"carry_on": True}, b"\x6a\x04\x10\x01\x18\x00"),
+                    ({"exclude_basic_economy": True}, b"\xc8\x01\x01"), ({"max_layover_h": 2}, b"\x90\x01\x78")):
+        assert want in token(filters=f) and want not in token(), f
+    assert token(children=2).count(b"\x40\x02") == 2
+    ba, vs = _flight("BA", "112", "JFK", "LHR", IN, 388.0), _flight("VS", "4", "JFK", "LHR", IN, 300.0)  # 08:00 -> 13:00
+    seen = []
+    with patched(GP, read_page=lambda *a, **k: seen.append(k) or {"flights": [ba, vs]}):
+        for f, want in (({"exclude_airlines": "BA"}, ["4"]), ({"price_cap": 350}, ["4"]), ({"depart_after": 9}, []),
+                        ({"depart_after": 8, "arrive_before": 13}, ["112", "4"]), ({"arrive_before": 12}, [])):
+            got = GP.search_page("JFK", "LHR", IN, filters=f, children=1, currency="USD")
+            assert [x.legs[0].flight_number for x in got] == want, (f, got)
+    assert all(k["children"] == 1 and k["filters"] for k in seen)
+    assert GP.passes(vs, {"depart_after": 9}, first_leg=False)  # the time window is for the outbound flight
+
+
+def test_multicity_total_is_the_last_legs():
+    import gf_browser as GB
+    import gf_page as GP
+    import multicity_prices as M
+    legs = [("JFK", "LHR", IN), ("CDG", "JFK", OUT)]
+    one = [_flight("B6", "7", "JFK", "LHR", IN, 632.0), _flight("AA", "100", "JFK", "LHR", IN, 774.0)]
+    two = [_flight("AA", "43", "CDG", "JFK", OUT, 901.0), _flight("AF", "6", "CDG", "JFK", OUT, 632.0)]
+
+    class Rpc:
+        def search(self, *a, **k):
+            return [(one[0], two[0])]
+
+    def run(*answers):
+        answers = list(answers)
+
+        def read(url):
+            got = answers.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        with patched(GB, read=read), patched(M, SearchFlights=Rpc, throttle=lambda: None):
+            return [(t, [x.legs[0].flight_number for x in f]) for t, f in M.itineraries(legs, currency="USD")]
+    os.environ["FTP_FLIGHT_BROWSER"] = "on"
+    try:
+        got = run(one, two, GP.PageError("x"))
+        assert got == [(632.0, ["7", "6"]), (901.0, ["7", "43"])] and "1 could not be read" in M.multicity.note, got
+        assert run(one, one, two)[0] == (632.0, ["100", "6"])  # leg-1 flights listed again are not leg-2 flights
+        assert run(GP.PageError("no browser")) == [(901.0, ["7", "43"])]  # old endpoint: also the last leg's price
+        raises(_common.SearchBackendError, run, GP.Refused("refused"))
+    finally:
+        os.environ["FTP_FLIGHT_BROWSER"] = "off"
 
 
 def main():
