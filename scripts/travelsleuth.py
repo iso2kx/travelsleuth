@@ -25,7 +25,7 @@ GROUPS = [
         ("kiwi", "kiwi", "_main", "Kiwi.com, with baggage"),
         ("skiplagged", "skiplagged", "_main", "Skiplagged flights, calendar or anywhere"),
         ("split-tickets", "split_tickets", "_main", "separate tickets via hubs vs one ticket"),
-        ("multicity", "multicity_prices", "_main", "multi-city on one ticket"),
+        ("multicity", "multicity_prices", "_main", "multi-city (one ticket or separate legs)"),
         ("discover", "discover", "_main", "cheap destinations from one airport"),
         ("explore", "explore", "_main", "fast destination scan (fli 0.11 venv)"),
         ("scan-legs", "scan_legs", "_main", "empty route vs Google fault"),
