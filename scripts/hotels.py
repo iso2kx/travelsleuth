@@ -30,6 +30,12 @@ TRIVAGO_URL = "https://mcp.trivago.com/mcp"
 _clients = {}
 
 
+# Las Vegas, Dec 2026: Wego showed USD 93 "incl. tax" for Circus Circus. Trip.com asked USD 95 online for the same
+# stay and USD 153 more at the hotel.
+FEE_NOTE = ("Fees that you pay at the hotel (for example a resort fee) can be missing from Wego, Skiplagged and Trivago "
+            "prices. hotel_verify.py shows them for Agoda and Trip.com.")
+
+
 def _client(url, gap=1.0):
     if url not in _clients:
         _clients[url] = McpClient(url, min_gap=gap, timeout=90)

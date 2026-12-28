@@ -1,12 +1,13 @@
 #!/usr/bin/env python
-"""area_search.py — hotels near a landmark or station across Booking, Agoda, Google, Wego and Trip.com.
+"""area_search.py — hotels near a landmark or station across Booking, Agoda, Wego and Trip.com.
 
     python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17
     python3 scripts/area_search.py "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17 --km 2 --sources tripcom,wego
 
 Each source is searched for the stay and filtered to hotels within --km of the resolved place
-(default 2 km). Booking.com, Agoda and Trip.com need a browser (browser.py finds one); Google
-Hotels and Wego do not. Booking search cards do not expose coordinates, so those are read from
+(default 2 km). Booking.com, Agoda and Trip.com need a browser (browser.py finds one); Wego does
+not. Google Hotels is asked only with --sources google: it often refuses requests or answers with a
+page that this tool does not read. Booking search cards do not expose coordinates, so those are read from
 each property page (cached for 30 days). Prices are whole-stay totals as each source quotes them:
 check the room type, bed and cancellation terms before booking.
 """
@@ -27,7 +28,8 @@ from _common import InputError, check_dates, check_party, run_cli  # noqa: E402
 import hotel_providers  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
 
-SOURCES = ("booking", "agoda", "google", "wego", "tripcom")
+SOURCES = ("booking", "agoda", "wego", "tripcom", "google")
+DEFAULT_SOURCES = tuple(s for s in SOURCES if s != "google")
 _BROWSER_SOURCES = {"booking", "agoda", "tripcom"}
 
 
@@ -202,7 +204,7 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
     check_party(adults, children, rooms)
     if isinstance(sources, str):
         sources = sources.split(",")
-    srcs = [s.strip().lower() for s in (sources or SOURCES)]
+    srcs = [s.strip().lower() for s in (sources or DEFAULT_SOURCES)]
     bad = [s for s in srcs if s not in SOURCES]
     if bad or not srcs:
         raise InputError(f"unknown source {bad[0]!r}: use {', '.join(SOURCES)}" if bad else
@@ -226,15 +228,16 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
             rows, err = [], f"{type(e).__name__}: {e}"
         results[src] = {"ok": err is None, "error": err, "count": len(rows), "rows": rows[:top]}
     return {"city": city, "keyword": keyword, "checkin": ci, "checkout": co, "km": km,
-            "currency": currency, "poi": poi, "sources": results}
+            "currency": currency, "poi": poi, "sources": results,
+            "fee_note": H.FEE_NOTE if "wego" in results else None}
 
 
 def _main(argv):
-    ap = argparse.ArgumentParser(description="Hotels near a place across Booking, Agoda, Google, Wego and Trip.com.")
+    ap = argparse.ArgumentParser(description="Hotels near a place across Booking, Agoda, Wego and Trip.com.")
     ap.add_argument("city"); ap.add_argument("keyword"); ap.add_argument("checkin"); ap.add_argument("checkout")
     ap.add_argument("--near", help="lat,lon of the place (skips geocoding)")
     ap.add_argument("--km", type=float, default=2.0, help="radius in km (default 2)")
-    ap.add_argument("--sources", help="comma list: booking,agoda,google,wego,tripcom")
+    ap.add_argument("--sources", help="comma list: booking,agoda,wego,tripcom (the default), google")
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--pages", type=int, default=5, help="Trip.com pages when its POI filter has no results")
     ap.add_argument("--limit", type=int, default=30, help="candidates read per source (Google / Booking coords)")
@@ -280,6 +283,8 @@ def _main(argv):
         for x in v["rows"]:
             sc = f"{x['score']:.1f}" if isinstance(x.get("score"), (int, float)) else "-"
             print(f"  {r['currency']} {x['price']:>7.0f}  {x['km']:4.1f} km  {sc:>4}  {x['name'][:52]}")
+    if r["sources"].get("wego", {}).get("count"):
+        print("\n" + H.FEE_NOTE)
     if not total and failed:
         print("\nNo hotels returned, and at least one source failed: this does not mean there are none.")
     return code

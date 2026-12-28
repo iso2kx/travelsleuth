@@ -21,16 +21,16 @@ def _flight_model(row, currency):
 
 
 def _hotel_model(row, currency):
-    """hotel_fares row -> repo-owned HotelRow."""
-    return HotelRow(source=row.get("source") or "google_hotels", name=row.get("name", ""),
+    """area_search row -> repo-owned HotelRow."""
+    return HotelRow(source=row.get("source"), name=row.get("name", ""),
                     price=row.get("price"),
                     currency=currency, km=row.get("km"),
                     score=row.get("score") if row.get("score") is not None else row.get("rating"),
                     url=row.get("url"), raw=dict(row))
 
 
-def _sources_from_best_fares(sources):
-    """best_fares' per-source status dict -> SourceStatus, faults included."""
+def _source_status(sources):
+    """The per-source status dict -> SourceStatus, faults included."""
     out = {}
     for name, st in (sources or {}).items():
         st = st or {}
@@ -49,7 +49,7 @@ def search_flights(dep: str, arr: str, date: str, ret: str | None = None, **kwar
     currency = res.get("currency")
     env = SearchEnvelope(query={"dep": dep, "arr": arr, "date": date, "return": ret},
                          currency=currency)
-    env.sources = _sources_from_best_fares(res.get("sources"))
+    env.sources = _source_status(res.get("sources"))
     env.rows = [_flight_model(r, currency).as_dict() for r in res.get("rows", [])]
     env.warnings = [f"{k}: {v.error}" for k, v in env.sources.items() if v.error]
     out = env.as_dict()
@@ -57,22 +57,23 @@ def search_flights(dep: str, arr: str, date: str, ret: str | None = None, **kwar
     return out
 
 
-def search_hotels(city: str, checkin: str, checkout: str, **kwargs):
-    """One Google Hotels search; rows are HotelRow dicts."""
-    from hotel_providers import GoogleHotels
-    from provider_api import ProviderError
-    from settings import cur
-    currency = kwargs["currency"] = cur(kwargs.get("currency"))
+def search_hotels(city: str, checkin: str, checkout: str, *, limit: int = 20, **kwargs):
+    """One hotel search across Wego, Skiplagged and Trivago (best_hotels.py takes the same options).
+    `rows`: the first `limit` of the `found` hotels, as HotelRow dicts; `low`: the lowest price of the
+    stay, a price with tax before one without."""
+    from best_hotels import best_hotels, with_tax_first
+    from hotels import FEE_NOTE
+    res = best_hotels(city, checkin, checkout, **kwargs)
+    currency, found = res["currency"], res["rows"]
     env = SearchEnvelope(query={"city": city, "checkin": checkin, "checkout": checkout},
                          currency=currency)
-    try:
-        res = GoogleHotels().search(city, checkin, checkout, **kwargs)
-    except ProviderError as e:
-        env.add("google_hotels", error=e.message)
-        return {"place": city, **env.as_dict()}
-    rows = [r.as_dict() for r in res["rows"]]
-    env.add("google_hotels", rows, partial=not rows)
-    return {"place": city, "nights": res["nights"], "low": res["low"], **env.as_dict()}
+    env.sources = _source_status(res["sources"])
+    env.rows = [HotelRow(source=m["best_source"], name=m["name"], price=m["best"], currency=currency,
+                         km=m.get("km_near"), score=m.get("score"),
+                         url=(m.get("links") or {}).get(m["best_source"]), raw=dict(m)).as_dict() for m in found[:limit]]
+    env.warnings = [f"{k}: {v.error}" for k, v in env.sources.items() if v.error] + ([FEE_NOTE] if found else [])
+    return {"place": city, "nights": res["nights"], "found": len(found),
+            "low": with_tax_first(found)[0]["best"] if found else None, **env.as_dict()}
 
 
 def search_area(city: str, keyword: str, checkin: str, checkout: str, **kwargs):

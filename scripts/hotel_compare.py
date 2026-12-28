@@ -417,6 +417,8 @@ def main(argv=None):
     print("\n".join(text_lines(rows)))
     print(f"\nPHOTO GRID: {out}")
     print("Look at the grid before you recommend: one photo per hotel, usually its best room.")
+    from hotels import FEE_NOTE
+    print(FEE_NOTE)
     if a.guest_photos:
         print("The small photos marked 'guest' were posted by guests on Trip.com: real guest photos, not always "
               "the room.")

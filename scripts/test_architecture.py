@@ -124,7 +124,7 @@ def test_library_maps_rows_and_source_faults_to_models():
     h = L._hotel_model({"name": "Hotel X", "price": 90.0, "rating": 4.2, "km": 0.5,
                         "url": "u"}, "USD")
     assert h.name == "Hotel X" and h.score == 4.2 and h.km == 0.5
-    s = L._sources_from_best_fares({"google": {"ok": True, "rows": 3, "note": "ok"},
+    s = L._source_status({"google": {"ok": True, "rows": 3, "note": "ok"},
                                     "wego": {"ok": False, "error": "down"},
                                     "kiwi": {"ok": True, "rows": 1, "note": "partial: x"}})
     assert s["google"].ok and s["google"].count == 3 and not s["wego"].ok
@@ -166,7 +166,6 @@ def test_hotel_sources_use_the_provider_contract():
         assert e.source == "booking" and e.message == "boom"
     else:
         raise AssertionError("a source fault must not read as an empty area")
-    assert HP.GoogleHotels().capabilities >= {"hotels", "dated_prices"}
 
 
 def test_transport_impersonating_backends():
@@ -377,7 +376,7 @@ def test_an_incomplete_area_answer_keeps_its_hotels():
 
 def test_library_shows_failed_sources_and_scores():
     import area_search as A
-    import hotel_fares as HF
+    import best_hotels as BH
     import library as L
     stay = ("2027-05-01", "2027-05-03")
     answer = {"currency": "USD", "sources": {
@@ -388,12 +387,19 @@ def test_library_shows_failed_sources_and_scores():
     assert s["agoda"]["ok"] and s["agoda"]["rows"][0]["score"] == 8.5, s
     assert s["booking"]["ok"] is False and s["booking"]["error"] == "blocked", s
 
-    def down(*a, **k):
-        raise RuntimeError("Google Hotels returned HTTP 503")
-    with _patched(HF, run=down):
+    def merged(rows):
+        return {"currency": "EUR", "nights": 2, "rows": rows, "sources": {
+            "wego": {"ok": False, "error": "HTTP 503"}, "trivago": {"ok": True, "rows": len(rows)}}}
+    with _patched(BH, best_hotels=lambda *a, **k: merged([])):
         r = L.search_hotels("Lisbon", *stay, currency="EUR")
-    assert r["rows"] == [] and r["sources"]["google_hotels"]["ok"] is False, r
+    assert r["rows"] == [] and r["low"] is None and r["sources"]["wego"]["ok"] is False, r
     assert "HTTP 503" in r["warnings"][0] and r["currency"] == "EUR", r
+    row = {"name": "A", "best": 90.0, "best_source": "trivago", "tax_known": False, "score": 8.1, "links": {"trivago": "u"}}
+    with _patched(BH, best_hotels=lambda *a, **k: merged([row, {**row, "name": "B", "best": 100.0, "tax_known": True}])):
+        r = L.search_hotels("Lisbon", *stay, currency="EUR", limit=1)
+    assert r["low"] == 100.0 and r["found"] == 2 and len(r["rows"]) == 1, r
+    assert (r["rows"][0]["source"], r["rows"][0]["url"], r["rows"][0]["score"]) == ("trivago", "u", 8.1), r
+    assert any("resort fee" in w for w in r["warnings"]), r
 
 
 def test_each_request_is_paced_once():

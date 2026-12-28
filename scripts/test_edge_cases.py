@@ -798,6 +798,75 @@ def test_area_google_uses_positions_from_the_page():
     assert err is None and [r["name"] for r in rows] == ["Hotel A", "Hotel B"] and len(opened) == 1, (rows, opened)
 
 
+def _merged(name, best, source="wego", tax=True, **k):
+    """One best_hotels row."""
+    return {"name": name, "best": best, "best_source": source, "tax_known": tax, "prices": {source: best},
+            "links": {source: "https://x/" + source}, "notes": {}, "score": 8.0, **k}
+
+
+def _merged_answer(*rows, **sources):
+    return {"rows": list(rows), "nights": 3, "currency": "EUR", "sources": sources or {"wego": {"ok": True, "rows": len(rows)}}}
+
+
+def test_area_search_leaves_google_out_unless_asked():
+    import area_search as A
+    asked = []
+
+    def source(name):
+        return lambda *a, **k: (asked.append(name), ([A._offer(name, "H", 100, 0.1, 8.0, "u")], None))[1]
+    poi = {"name": "Baixa", "lat": 38.71, "lon": -9.14}
+    with patched(A, _FNS={s: source(s) for s in A.SOURCES}, resolve_place=lambda *a, **k: poi):
+        with patched(A.HV, _port=lambda p: 1):
+            A.search("Lisbon", "Baixa", IN, OUT, currency="EUR")
+            assert sorted(asked) == ["agoda", "booking", "tripcom", "wego"], asked
+            asked.clear()
+            code, out, _ = run_main(A._main, ["Lisbon", "Baixa", IN, OUT, "--sources", "google", "--currency", "EUR"])
+            assert asked == ["google"] and code == 0 and "resort fee" not in out, out
+            code, out, _ = run_main(A._main, ["Lisbon", "Baixa", IN, OUT, "--sources", "wego", "--currency", "EUR"])
+            assert "resort fee" in out, out
+
+
+def test_trip_planner_hotels_come_from_best_hotels():
+    import best_hotels as BH
+    import hotel_fares as G
+    import trip_planner as T
+    seen = {}
+
+    def answer(*rows, **sources):
+        def best_hotels(*a, **k):
+            seen.update(k)
+            return _merged_answer(*rows, **sources)
+        return best_hotels
+
+    def no_google(*a, **k):
+        raise AssertionError("trip_planner asked Google Hotels")
+    fares = lambda *a, **k: [{"price": 100.0, "stops": 0, "dur_min": 60, "depart": "10:00", "arrive": "11:00", "airlines": "X"}]
+    argv = ["FRA", f"Lisbon:LIS:{IN}:{OUT}", "--currency", "EUR", "--adults", "2", "--rooms", "2", "--no-cache"]
+    with patched(T, fares=fares), patched(G, run=no_google):
+        # a price without tax is not the lowest price of the stay; a dorm bed is named as one
+        rows = (_merged("No Tax Inn", 90.0, "skiplagged", tax=False), _merged("Dorm", 120.0, room_kind="shared"), _merged("B", 200.0))
+        with patched(BH, best_hotels=answer(*rows, wego={"ok": True, "rows": 3}, trivago={"ok": False, "error": "offline"})):
+            code, out, _ = run_main(T._main, argv)
+            assert code == 0 and "GRAND TOTAL: EUR 320" in out and "SHARED ROOM" in out, out
+            assert "resort fee" in out and "trivago" in out, out
+            assert (seen["adults"], seen["rooms"], seen["cache_ttl"]) == (2, 2, 0), seen
+            r = T.plan("FRA", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=2)
+            assert r["hotels"][0]["source"] == "best_hotels" and r["hotels"][0]["picks"][0]["price"] == 120.0, r
+        with patched(BH, best_hotels=answer(wego={"ok": False, "error": "offline"})):
+            code, out, _ = run_main(T._main, argv)
+            assert code == 2 and "TOTAL INCOMPLETE" in out and "offline" in out, out
+
+
+def test_best_hotels_warns_about_fees_paid_at_the_hotel():
+    import best_hotels as BH
+    row = _merged("H", 100.0, reviews=5)
+    r = {**_merged_answer(row, wego={"ok": True, "rows": 1, "secs": 1}), "city": "X", "checkin": IN, "checkout": OUT,
+         "adults": 1, "children": 0, "rooms": 1, "confirmed": 0}
+    with patched(BH, best_hotels=lambda *a, **k: r):
+        code, out, _ = run_main(BH._main, ["X", IN, OUT])
+    assert code == 0 and "resort fee" in out, out
+
+
 def test_names_in_other_scripts():
     import hotel_compare as C
     import hotel_watch as W

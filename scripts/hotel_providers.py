@@ -1,13 +1,11 @@
 """Hotel sources behind the shared Provider contract.
 
-The five area-search sources (Booking, Agoda, Google, Wego, Trip.com) and the classic
-Google Hotels price search all answer with the same repo-owned `HotelRow`, and a source
-that fails raises `ProviderError` instead of returning an empty list that reads as
+The area-search sources (Booking, Agoda, Wego, Trip.com and, when asked for, Google)
+all answer with the same repo-owned `HotelRow`, and a source that fails raises `ProviderError` instead of returning an empty list that reads as
 "no hotels here".
 """
 from __future__ import annotations
 
-from _common import InputError
 from domain import HotelRow
 from provider_api import Provider, ProviderError
 
@@ -29,23 +27,6 @@ class AreaSource(Provider):
         if err:
             raise ProviderError(self.name, str(err), rows=rows)
         return rows
-
-
-class GoogleHotels(Provider):
-    """Google Hotels dated price search (hotel_fares.run)."""
-
-    name = "google_hotels"
-    capabilities = frozenset({"hotels", "dated_prices"})
-
-    def search(self, city, checkin, checkout, **opts):
-        from hotel_fares import run
-        try:
-            nights, low, rows = run(city, checkin, checkout, **opts)
-        except (ProviderError, InputError, ImportError):
-            raise
-        except Exception as e:  # run() reports "could not read a price" as a RuntimeError
-            raise ProviderError(self.name, str(e) or type(e).__name__) from e
-        return {"nights": nights, "low": low, "rows": [_row(self.name, r, opts.get("currency")) for r in rows]}
 
 
 def _row(source, r, currency=None):

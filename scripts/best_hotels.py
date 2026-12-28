@@ -106,9 +106,14 @@ def merge(rows_by_source, city=""):
     return out
 
 
+def with_tax_first(rows):
+    """Rows by price, those whose price includes tax before those whose price does not."""
+    return sorted(rows, key=lambda m: (not m["tax_known"], m["best"]))
+
+
 def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None, rooms=None, currency=None,
                 country=None, min_review=None, min_stars=None, max_night=None, near=None, sort="price",
-                confirm=3, sources=None, property_types=None, private=None):
+                confirm=3, sources=None, property_types=None, private=None, cache_ttl=3600):
     st = S.load()
     adults = st["adults"] if adults is None else adults
     children = st["children"] if children is None else children
@@ -131,12 +136,12 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
         "wego": lambda: H.wego_hotels(city, ci, co, adults=adults, children=children, children_ages=children_ages,
                                       rooms=rooms, currency=currency, country=country, min_review=min_review,
                                       min_stars=min_stars, max_price_night=max_night, near=near,
-                                      property_types=property_types),
+                                      property_types=property_types, cache_ttl=cache_ttl),
         "skiplagged": lambda: H.sk_hotels(city, ci, co, adults=adults, children=children, rooms=rooms,
-                                          currency=currency),
+                                          currency=currency, cache_ttl=cache_ttl),
         "trivago": lambda: H.trivago_hotels(city, ci, co, adults=adults, children=children,
                                             children_ages=children_ages, rooms=rooms, currency=currency,
-                                            country=country, near=near),
+                                            country=country, near=near, cache_ttl=cache_ttl),
     }
     status, results = {}, {}
     with ThreadPoolExecutor(max_workers=3) as ex:
@@ -255,7 +260,7 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
             link = None
     return {"city": city, "checkin": ci, "checkout": co, "nights": n, "currency": currency, "country": country,
             "adults": adults, "children": children, "rooms": rooms, "rows": rows, "sources": status,
-            "confirmed": confirmed, "wego_search_link": link}
+            "confirmed": confirmed, "wego_search_link": link, "fee_note": H.FEE_NOTE}
 
 
 def _main(argv):
@@ -350,6 +355,7 @@ def _main(argv):
         print(f"all Wego results: {r['wego_search_link']}")
     print(f"✓ = rooms checked live (top {r['confirmed']}; --confirm N). Prices are metasearch quotes: the room can "
           "sell out. Check the room type, bed and cancellation rules on the booking page before paying.")
+    print(H.FEE_NOTE)
     if any("skiplagged" in m["prices"] and m["notes"]["skiplagged"] == "excl. tax" for m in r["rows"][:a.top]):
         print("'+tax' = Skiplagged list price before tax (about +10-25%); --confirm N re-prices N of them with tax.")
     return 0

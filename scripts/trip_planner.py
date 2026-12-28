@@ -4,7 +4,7 @@
 Give it a home airport and an ordered list of stops (city + check-in/out dates +
 that city's airport). It chains the flights between consecutive stops (home -> stop1
 -> stop2 -> ... -> home) and prices each stop's hotel, then prints a per-leg
-breakdown plus a grand total. Uses the cached fares()/hotel_fares() under the hood,
+breakdown plus a grand total. Uses the cached fares()/best_hotels() under the hood,
 so re-runs while you tweak the plan are instant.
 
 CLI (each stop = CITY:AIRPORT:CHECKIN:CHECKOUT):
@@ -17,12 +17,13 @@ Flights: FRA->LIS (Apr14), LIS->OPO (Apr17), OPO->FRA (Apr20 = last checkout).
 Hotels: one per stop for its date span.
 
 Notes:
-- Hotel prices are Google Hotels DATED ballparks (hotel_fares.py), NOT availability-
-  verified. For the stops you'll actually book, re-check with hotel_verify.py (live
-  Booking.com). The planner labels them as ballpark.
+- Hotel prices are the lowest list prices of Wego, Skiplagged and Trivago for the stay
+  (best_hotels.py, about a minute per stop), a price with tax before one without. They are
+  ballparks: fees that you pay at the hotel can be missing, and the lowest price can be a dorm bed
+  (the output says so). For the stops you'll actually book, re-check with hotel_verify.py.
 - Flight legs are one-way cheapest each; --max-hours caps absurd routings.
-- Flights are totals for your party (--adults/--children/--cabin, else settings.py). Google Hotels
-  prices encode adults and children's ages (--ages or settings children_ages); rooms are not mapped.
+- Flights and hotels are totals for your party (--adults/--children/--cabin, else settings.py). Hotels
+  also use the children's ages (--ages or settings children_ages) and --rooms.
 - When a leg or a hotel has no price, the total is marked INCOMPLETE, names what is missing, and the
   exit code is 2.
 """
@@ -34,8 +35,19 @@ from _common import (fix_path, normalize_currency, fx_note, airports, check_date
                      SearchBackendError, run_cli)
 fix_path()
 
+import best_hotels as BH  # noqa: E402
 from flight_prices import fares  # noqa: E402
-from hotel_fares import run as hotel_run  # noqa: E402
+from hotels import FEE_NOTE  # noqa: E402
+
+
+def hotel_run(city, ci, co, *, limit=3, children_ages=(), **kw):
+    """-> (nights, lowest price of the stay, the `limit` cheapest hotels). Raises RuntimeError without a price."""
+    r = BH.best_hotels(city, ci, co, children=len(children_ages), children_ages=children_ages, confirm=1, **kw)
+    failed = {s: v["error"] for s, v in r["sources"].items() if not v["ok"]}
+    if not r["rows"]:
+        raise RuntimeError("; ".join(f"{s}: {e}" for s, e in failed.items()) or "no hotel passes the filters in your settings")
+    rows = [{**m, "price": m["best"], "sources_failed": sorted(failed)} for m in BH.with_tax_first(r["rows"])[:limit]]
+    return r["nights"], rows[0]["price"], rows
 
 
 def _hm(minutes):
@@ -79,7 +91,7 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
                          f"for {party['children']} (set children_ages in settings.py or pass --ages)")
     for city, apt, ci, co in stops:
         err, nights = None, check_dates(ci, co, hotel=True)
-        source = "hotel_verify" if verify_hotels else "hotel_fares"
+        source = "hotel_verify" if verify_hotels else "best_hotels"
         try:
             if verify_hotels:
                 import hotel_verify as HV
@@ -90,7 +102,7 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
                 lowest = min((HV._payable(r) for r in rows), default=None)
             else:
                 nights, lowest, rows = hotel_run(city, ci, co, currency=currency, limit=3,
-                                                cache_ttl=cache_ttl, adults=party.get("adults") or 1,
+                                                cache_ttl=cache_ttl, adults=party.get("adults") or 1, rooms=rooms,
                                                 children_ages=child_ages[:party.get("children") or 0])
         except (RuntimeError, ValueError) as e:
             lowest, rows, err = None, [], str(e)[:200]
@@ -122,7 +134,7 @@ def _main(argv):
     ap.add_argument("--verify-hotels", action="store_true",
                     help="live room check per stop with hotel_verify.py (needs a browser; ask before use)")
     ap.add_argument("--port", type=int, default=None, help="browser debugging port for --verify-hotels")
-    ap.add_argument("--rooms", type=int, default=1, help="hotel rooms for --verify-hotels")
+    ap.add_argument("--rooms", type=int, default=None, help="hotel rooms; default: your settings")
     ap.add_argument("--ages", help="children's ages, comma-separated (hotel occupancy)")
     ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     import settings as S
@@ -137,7 +149,7 @@ def _main(argv):
     ages = S._coerce("children_ages", a.ages) if a.ages else S.get("children_ages")
     res = plan(a.home, stops, currency=cur, max_hours=a.max_hours,
                cache_ttl=0 if a.no_cache else 3600, adults=a.adults, children=a.children, cabin=a.cabin,
-               verify_hotels=a.verify_hotels, port=a.port, rooms=a.rooms, children_ages=ages)
+               verify_hotels=a.verify_hotels, port=a.port, rooms=a.rooms or S.get("rooms"), children_ages=ages)
     if a.json:
         import json
         print(json.dumps(res, ensure_ascii=False, default=str))
@@ -159,13 +171,17 @@ def _main(argv):
     print(f"  flights subtotal: {cur} {int(res['flight_total'])}")
 
     print("\n🏨 HOTELS (live rooms via hotel_verify.py)" if a.verify_hotels else
-          "\n🏨 HOTELS (Google Hotels dated ballpark — verify before booking)")
+          "\n🏨 HOTELS (lowest list price of Wego, Skiplagged and Trivago — verify before booking)")
     for h in res["hotels"]:
         if not h["lowest"]:
             print(f"  {h['city']} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  NOT PRICED: {h['error'] or 'no result, retry'}")
             continue
         per = h["lowest"] / h["nights"]
-        top = h["picks"][0]["name"][:34] if h["picks"] else ""
+        pick = h["picks"][0] if h["picks"] else {}
+        notes = (["SHARED ROOM (dorm/capsule)"] if pick.get("room_kind") == "shared" else []) + (
+            ["TAX NOT INCLUDED"] if pick.get("tax_known") is False else []) + (
+            [f"no answer from {', '.join(pick['sources_failed'])}"] if pick.get("sources_failed") else [])
+        top = pick.get("name", "")[:34] + (f"  [{'; '.join(notes)}]" if notes else "")
         print(f"  {h['city']:<8} {h['checkin']}→{h['checkout']} ({h['nights']}nt):  "
               f"{cur} {int(h['lowest']):>4} ({int(per)}/nt)  e.g. {top}")
     print(f"  hotels subtotal: {cur} {int(res['hotel_total'])}")
@@ -180,7 +196,7 @@ def _main(argv):
         print("   ✓ hotel prices were checked live at the booking sites; re-check the room terms before paying.")
     else:
         print("   ⚠️ hotels are ballpark 'from' rates; re-verify the ones you'll book with "
-              "hotel_verify.py (live Booking.com).")
+              "hotel_verify.py (live rooms).\n   " + FEE_NOTE)
     return 2 if res["missing"] else 0
 
 
