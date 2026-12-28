@@ -1626,16 +1626,40 @@ def test_only_our_own_browser_is_closed():
     for how, ours in (("started chrome.exe (empty profile, off-screen)", True), ("agent-browser", True),
                       ("your setting", False), ("browser already on port 9222", False)):
         later = []
-        with patched(B, find=lambda **k: ("http://127.0.0.1:5", how, v, None), _close_later=later.append):
+        with patched(B, find=lambda **k: ("http://127.0.0.1:5", how, v, None), _close_later=lambda base, how: later.append(how)):
             assert B.port(quiet=True) == 5
         assert later == ([how] if ours else []), (how, later)
-    # another script still has a page open in the same browser: leave it running
-    for pages, want in ((["about:blank"], ["close"]), (["about:blank", "https://www.google.com/travel/flights"], [])):
-        did = []
-        with patched(B, _pages=lambda base: pages, _send_close=lambda base: did.append("close"), _version=lambda *a, **k: None,
-                     time=type("Clock", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 1.0)})):
-            B._close("http://127.0.0.1:5")
-        assert did == want, (pages, did)
+
+
+def test_browser_stays_open_until_its_last_user_ends():
+    import tempfile
+    import browser as B
+    base, did = "http://127.0.0.1:5", []
+    hold = ("import sys; sys.path.insert(0, sys.argv[1]); import browser as B; B._users_dir = lambda: sys.argv[2]; "
+            "B._join(sys.argv[3]); print('in', flush=True); sys.stdin.read()")
+    with tempfile.TemporaryDirectory() as tmp, patched(B, _users_dir=lambda: tmp, _mine={}, _shut=lambda b, how: did.append(b)):
+        def other():
+            p = subprocess.Popen([sys.executable, "-B", "-c", hold, os.path.dirname(os.path.abspath(B.__file__)), tmp, base],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            assert p.stdout.readline().strip() == "in"
+            return p
+        p = other()
+        try:
+            B._join(base)
+            B._join(base)  # once per script, however often it asks for the browser
+            B._leave(base, "agent-browser")
+            assert did == [], "closed while another script still uses it"
+            B._join(base)
+        finally:
+            p.kill()  # a killed script does not count as a user
+            p.communicate()
+        B._leave(base, "agent-browser")
+        assert did == [base], did
+        B._join(base)
+        B._join("http://127.0.0.1:6")  # a user of another browser does not matter
+        B._leave(base, "agent-browser")
+        assert did == [base, base], did
+        B._leave("http://127.0.0.1:6", "agent-browser")
 
 
 def test_browser_that_does_not_answer_fails_fast():

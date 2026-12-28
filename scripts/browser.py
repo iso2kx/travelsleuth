@@ -11,8 +11,9 @@ Order (the first that answers wins):
      window (never your everyday profile). The profile is kept between runs, in the temp folder.
 
 On Windows, the window of a browser from step 2 or 4 is taken off the taskbar and out of Alt-Tab; the icon can
-show for a moment at the start. That browser is closed when the script ends, unless another script has a page
-open in it. A browser from step 1 or 3 is never hidden or closed.
+show for a moment at the start. That browser is closed when the last script that uses it ends. On Windows this
+also holds for a script that is killed; on other systems a killed script leaves it open until the next run ends.
+A browser from step 1 or 3 is never hidden or closed.
 
 Flight searches (gf_browser.py) use step 4 before step 2. In a test on 28 Dec 2026, Google's flight page
 showed fares in 16 of 16 loads in the installed Chrome, and in 5 of 16 loads in agent-browser.
@@ -381,9 +382,136 @@ def find(launch=True, installed_first=False):
         "The keyless hotel search (best_hotels.py) needs no browser.")
 
 
-def _pages(base):
-    with urllib.request.urlopen(base + "/json", timeout=3) as r:
-        return [t.get("url", "") for t in json.load(r) if t.get("type") == "page"]
+def _users_dir():
+    from settings import user_path
+    return user_path("cache", "browser-users")
+
+
+def _try_lock(f):
+    """Lock the open file without waiting. The system drops the lock when the process ends, also when it is killed."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def _one_at_a_time(wait):
+    """One script at a time starts or closes a browser, so none is handed a browser that is closing.
+    After `wait` s, or without a folder to write in, it goes on without the lock."""
+    f = None
+    try:
+        os.makedirs(_users_dir(), exist_ok=True)
+        f = open(os.path.join(_users_dir(), "lock"), "a+")
+        end = time.time() + wait
+        while not _try_lock(f) and time.time() < end:
+            time.sleep(0.1)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if f:
+            f.close()  # drops the lock
+
+
+_mine = {}  # address -> this script's locked file: "I use this browser"
+
+
+def _join(base):
+    if base in _mine:
+        return
+    try:
+        os.makedirs(_users_dir(), exist_ok=True)
+        f = open(os.path.join(_users_dir(), f"{port_of(base)}-{os.getpid()}"), "a+")
+        _try_lock(f)
+        _mine[base] = f
+    except OSError:
+        pass
+
+
+def _others(base):
+    """True when another running script uses the browser. Files of ended scripts are removed."""
+    found = False
+    try:
+        names = os.listdir(_users_dir())
+    except OSError:
+        return False
+    for name in names:
+        if name.startswith(f"{port_of(base)}-"):
+            path = os.path.join(_users_dir(), name)
+            try:
+                with open(path, "a+") as f:
+                    if not _try_lock(f):
+                        found = True
+                        continue
+                os.remove(path)
+            except OSError:
+                pass
+    return found
+
+
+def _leave(base, how):
+    """This script is done with the browser: close it, unless another script still uses it."""
+    with _one_at_a_time(30):
+        f = _mine.pop(base, None)
+        if f:
+            f.close()
+        if not _others(base):
+            _shut(base, how)
+
+
+_jobs = {}
+
+
+def _end_with_us(base):
+    """Windows: the browser ends when no script that uses it is left, also when the scripts are killed. Each
+    script holds a handle of one named job object; Windows ends the browser when the last handle is gone."""
+    if sys.platform != "win32" or base in _jobs:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        pid = _browser_pid(base)
+        if not pid:
+            return
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("t1", ctypes.c_int64), ("t2", ctypes.c_int64), ("LimitFlags", wt.DWORD),
+                        ("s1", ctypes.c_size_t), ("s2", ctypes.c_size_t), ("n", wt.DWORD),
+                        ("affinity", ctypes.c_size_t), ("prio", wt.DWORD), ("sched", wt.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("m", ctypes.c_size_t * 4)]
+        k = ctypes.WinDLL("kernel32")
+        k.CreateJobObjectW.argtypes, k.CreateJobObjectW.restype = [ctypes.c_void_p, wt.LPCWSTR], wt.HANDLE
+        k.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        k.OpenProcess.argtypes, k.OpenProcess.restype = [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE
+        k.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+        k.IsProcessInJob.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.POINTER(wt.BOOL)]
+        k.CloseHandle.argtypes = [wt.HANDLE]
+        job = k.CreateJobObjectW(None, f"Local\\travelsleuth-browser-{pid}")  # opens it when it exists
+        if not job:
+            return
+        info = Extended()
+        info.basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        h = k.OpenProcess(0x0100 | 0x0001 | 0x1000, False, pid)  # set quota, terminate, query
+        if h:
+            inside = wt.BOOL()
+            if not (k.IsProcessInJob(h, job, ctypes.byref(inside)) and inside.value):
+                k.AssignProcessToJobObject(job, h)
+            k.CloseHandle(h)
+        _jobs[base] = job  # never closed by us: the end of this process closes it
+    except Exception:
+        pass  # the normal way to close it still works
 
 
 def _send_close(base):
@@ -391,12 +519,13 @@ def _send_close(base):
     hv._attach(port_of(base), fresh=True)[2]("Browser.close")
 
 
-def _close(base):
-    """Close the tool's own browser, unless another script has a page open in it."""
+def _shut(base, how):
+    """Close the tool's own browser."""
     try:
-        if any(u != "about:blank" for u in _pages(base)):
-            return
-        _send_close(base)
+        if how == "agent-browser":
+            subprocess.run([shutil.which("agent-browser"), "--session", AB_SESSION, "close"], capture_output=True, timeout=20)
+        else:
+            _send_close(base)
     except Exception:  # Chrome drops the connection while it closes, or it was closed already
         pass
     end = time.time() + 5
@@ -408,27 +537,27 @@ def _close(base):
 _closing = set()
 
 
-def _close_later(how):
-    if how in _closing:
-        return
-    _closing.add(how)
-    if how == "agent-browser":
-        exe = shutil.which("agent-browser")
-        atexit.register(lambda: subprocess.run([exe, "--session", AB_SESSION, "close"], capture_output=True, timeout=20))
-    else:
-        atexit.register(lambda: [_close(b) for b in _started])
+def _close_later(base, how):
+    """Count this script as a user of the tool's own browser, and leave it when the script ends."""
+    _join(base)
+    _end_with_us(base)
+    if base not in _closing:
+        _closing.add(base)
+        atexit.register(_leave, base, how)
 
 
-_started = set()  # addresses of the browser that _launch started or found again
+def _find_and_join(**kw):
+    """find(), and the tool's own browser is closed when its last user ends."""
+    with _one_at_a_time(120):  # a first start can take 90 s
+        base, how, v, note = find(**kw)
+        if how == "agent-browser" or how.startswith("started "):
+            _close_later(base, how)
+    return base, how, v, note
 
 
 def port(launch=True, quiet=False, installed_first=False):
     """Port number for scripts that take --port. Prints which browser on stderr unless quiet."""
-    base, how, v, note = find(launch=launch, installed_first=installed_first)
-    if how == "agent-browser" or how.startswith("started "):
-        if how != "agent-browser":
-            _started.add(base)
-        _close_later(how)
+    base, how, v, note = _find_and_join(launch=launch, installed_first=installed_first)
     if not quiet:
         print(f"browser: {how} ({(v or {}).get('Browser', '?')}) at {base}", file=sys.stderr)
         if note:
@@ -478,7 +607,7 @@ if __name__ == "__main__":
         _selftest()
     else:
         try:
-            base, how, v, note = find()
+            base, how, v, note = _find_and_join()
             print(f"{how}: {v.get('Browser')} at {base}")
             if note:
                 print(f"⚠️ {note}")
