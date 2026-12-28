@@ -102,7 +102,7 @@ machine and never books or cancels anything.
 | **One hotel, three sites** | `hotel_verify.py` | Live room prices from Booking.com, Agoda and Trip.com, matched by hotel, with fees you pay at the hotel. |
 | **Photos for AI agents** | `hotel_compare.py` | One image with each hotel's photo, price and score, plus guest photos if you want them. |
 | **Deal-breakers** | `hotel_reviews.py` | Noise, smoke, dirt and 9 other problems counted in recent reviews, with quotes. |
-| **Near a landmark** | `area_search.py` | Hotels near a station or street across Booking, Agoda, Google, Wego and Trip.com. |
+| **Near a landmark** | `area_search.py` | Hotels near a station or street across Booking, Agoda, Wego and Trip.com. Google Hotels on request. |
 | **Price-drop watch** | `hotel_watch.py`, `fare_watch.py` | An alert when a booked hotel or tracked fare gets cheaper. |
 | **Airline fares** | `best_fares.py` | Google Flights and Wego merged by flight number; agency fares hidden by default. |
 | **Trip planning** | `trip_planner.py` | Flights and hotels added up for a trip with several stops. |
@@ -133,7 +133,8 @@ USD 95 online for Circus Circus and USD 153 more at the hotel.
 
 **Filters** apply to every site: `--private`, `--min-score`, `--stars`, `--max-km`, `--free-cancel`.
 `--amenities` applies to Booking.com only. To compare prices without a browser, use
-`best_hotels.py`, which merges Wego, Skiplagged and Trivago.
+`best_hotels.py`, which merges Wego, Skiplagged and Trivago. Prices from these three sources can
+leave out fees that you pay at the hotel.
 
 > [!IMPORTANT]
 > `hotel_verify.py` needs a browser, and the booking sites' terms restrict automated access.
@@ -162,13 +163,14 @@ at least 3 reviews and at least 5% of reviews mention it. Example from a real ru
 ### Search near a landmark or station
 
 `area_search.py` resolves a station, street or landmark and keeps hotels within a radius across
-Booking.com, Agoda, Google Hotels, Wego and Trip.com.
+Booking.com, Agoda, Wego and Trip.com. It asks Google Hotels only when `--sources` includes
+`google`, for example `--sources google,wego`.
 
 ```bash
 python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2
 ```
 
-Use `--sources google,wego` for a fast browser-free answer, or `--near LAT,LON` to skip geocoding.
+Use `--sources wego` for a fast browser-free answer, or `--near LAT,LON` to skip geocoding.
 Booking, Agoda and Trip.com need a browser; Google and Wego do not. For Trip.com alone,
 `python3 scripts/tripcom_value.py area "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17`
 adds private-room filters and room-level inspection.
@@ -273,8 +275,8 @@ Use `--help` on any script for all options.
 | `hotel_reviews.py` | Read deal-breakers and guest photos for one hotel |
 | `hotel_watch.py` | Watch a booked hotel for a price drop |
 | `best_hotels.py` | Merge prices from Wego, Skiplagged and Trivago |
-| `hotel_fares.py` | Quick estimates from Google Hotels |
-| `area_search.py` | Hotels near a station or landmark across Booking, Agoda, Google, Wego and Trip.com |
+| `hotel_fares.py` | Optional quick estimate from Google Hotels |
+| `area_search.py` | Hotels near a station or landmark across Booking, Agoda, Wego and Trip.com (Google on request) |
 | `hotelist.py` | Find hotels by quality rating |
 | `tripcom_value.py` | Search near a metro station and inspect rooms on Trip.com (browser) |
 | **Flights and trips** | |
@@ -416,8 +418,9 @@ are fast and gentle on rate limits. Inspect with `cache.py stats` or `cache.py l
 `hotel_verify.py` and `tripcom_value.py` use a browser, as do the opt-in live paths
 (`hotel_fares.py --verify`, `trip_planner.py --verify-hotels`, `hotel_watch.py --verify`). None log in.
 
-When a script ends, the tool closes the browser that it started. It never closes a browser that you
-opened. During a search, a browser icon can appear on the taskbar.
+The tool closes the browser that it started when the last script that uses it ends. On Mac and
+Linux, a script that you force to stop can leave the browser open until the next run ends. The tool
+never closes a browser that you opened. During a search, a browser icon can appear on the taskbar.
 
 > [!WARNING]
 > **Terms of use.** Booking.com and Agoda do not allow automated access, including AI assistants
@@ -479,14 +482,27 @@ It does not open them.
 - **Agoda's search list names no room** (`room not named`). Open the booking page to compare rooms.
 - **`--private` uses the hotel name** when a site gives no room type; a hostel without "hostel" in
   its name can stay in the list.
-- **Google Hotels has no public API.** `hotel_fares.py` and `trip_planner.py` read its results page.
-  Adults and children's ages are encoded in the `ts=` parameter. Add `--verify` for room-level
-  details and fees. When every try returns a page with no priced hotel, it raises an
-  error instead of treating silence as "no hotels".
+- **Google Hotels has no public API.** `hotel_fares.py` reads its results page, for up to 12 hotels
+  per search. Google often sends a different results page. Google's `robots.txt` disallows that page,
+  so the tool does not read it. The tool then asks again with a new session, up to 4 tries. If Google
+  refuses a request, the tool stops at once. It does not ask Google Hotels again for 10 minutes. Exit
+  code 2 means that the answer is unknown. It does not mean that there are no hotels. Adults and
+  children's ages are encoded in the `ts=` parameter. The tool does not send rooms to Google. Add
+  `--verify` for room-level details and fees.
+- **`trip_planner.py` hotel prices are estimates.** They come from `best_hotels.py` (Wego, Skiplagged
+  and Trivago) and use your adults, children's ages (`--ages`) and `--rooms`. The tool takes the
+  lowest list price for the stay. It prefers a price that includes tax. This takes about a minute per
+  stop. The tool checks the room type live for about one of the cheapest hotels per stop. The output
+  says `SHARED ROOM (dorm/capsule)` only when that check finds a shared room. Thus the lowest price
+  can be a dorm bed without this label. To filter out dorm beds and capsules, run
+  `python3 scripts/settings.py set private_rooms yes`. The output can also say `TAX NOT INCLUDED` or
+  `no answer from <source>`. Fees that you pay at the hotel (for example a resort fee) can be missing.
+  `hotel_verify.py` shows them for Agoda and Trip.com.
 - **Area search reads a capped candidate list.** Booking checks property-page coordinates for the
-  first `--limit` search cards; Google resolves coordinates from each hotel's entity page. Trip.com
-  uses its own POI/zone filter and falls back to filtering the cheapest `--pages` city results when
-  that filter returns nothing. A hotel deeper in a source's list can be missed.
+  first `--limit` search cards. Google Hotels gives up to 12 hotels per search. Its results page
+  usually gives their positions. Trip.com uses its own POI/zone filter and falls back to filtering the
+  cheapest `--pages` city results when that filter returns nothing. A hotel deeper in a source's list
+  can be missed.
 - **Hotel photos usually show the best room,** not the cheapest. Use them to reject a hotel, not to
   prove a room is good.
 - **Guest photos and deal-breakers take about 40 seconds per hotel.** `hotel_compare.py` checks at

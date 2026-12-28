@@ -57,7 +57,7 @@ An agent or a cron job never sees a prompt: it gets the defaults and one notice 
 | Photos, scores, deal-breakers | `hotel_compare.py` | One image + review issues; inspect the image |
 | Reviews/guest photos for one hotel | `hotel_reviews.py` | Deal-breakers with quotes and guest photos |
 | Watch a booked hotel / a fare | `hotel_watch.py` / `fare_watch.py` | Cron-safe; exit 3 = alert; never books/cancels |
-| Whole multi-stop trip | `trip_planner.py` | Flights + hotel ballparks; check `TOTAL INCOMPLETE` |
+| Whole multi-stop trip | `trip_planner.py` | Flights + hotel estimates from `best_hotels.py` (about a minute per stop); check `TOTAL INCOMPLETE` |
 | Split tickets / multi-city / nearby dates | `split_tickets.py`, `multicity_prices.py`, `best_fares.py --flex N` | Separate-ticket and one-ticket pricing; multi-city falls back to separate legs with a warning |
 | Where can I go cheaply? | `discover.py` (or `explore.py` with its venv) | Multi-destination scan; `--prefilter N` shortlists with one Skiplagged call |
 | Baggage allowance per fare | `tripcom_flights.py` | Checked-bag column (robots.txt restricts it) |
@@ -108,7 +108,7 @@ python3 scripts/hotel_fares.py Lisbon 2027-04-14 2027-04-17 2 8 --verify      # 
 python3 scripts/hotel_verify.py "Lisbon, Portugal" 2027-04-14 2027-04-17 --adults 2 --private --min-score 8   # same hotel, 3 sites
 python3 scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17   # near a metro stop (works in any country; falls back to city + km)
 python3 scripts/tripcom_value.py inspect 2027-04-14 2027-04-17 <hotelId> --photos
-python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2   # Booking/Agoda/Google/Wego/Trip.com
+python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2   # Booking/Agoda/Wego/Trip.com; Google only if --sources includes google
 ```
 
 ## Rules for answers
@@ -159,11 +159,17 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
     If the user does not want a browser, or a scheduled job has no desktop, set `FTP_FLIGHT_BROWSER=off`.
     Searches are then faster and can miss cheaper fares.
     Give the Google booking link to the user, and do not open it with an automated browser.
-12. **Google Hotels prices (`hotel_fares.py`, `trip_planner.py`) encode adults and children's ages**
-    (`--children=N --ages=5,9`), but not rooms. Confirm room details and fees with `--verify`
-    (or `hotel_verify.py`) before the user books.
+12. **Google Hotels prices (`hotel_fares.py`) are optional quick estimates.** They encode adults and
+    children's ages (`--children=N --ages=5,9`), but not rooms. Confirm room details and fees with
+    `--verify` (or `hotel_verify.py`) before the user books.
+    `trip_planner.py` gets hotel prices from `best_hotels.py` (Wego, Skiplagged and Trivago). They use
+    adults, children's ages (`--ages`) and `--rooms`. If the output says `SHARED ROOM (dorm/capsule)`,
+    `TAX NOT INCLUDED` or `no answer from <source>`, tell the user. A missing `SHARED ROOM` label does
+    not prove that the room is private. Check the room type before you call the price a private room.
 13. **Name the fees.** When a `hotel_verify.py` row has `💵`, tell the user the fee and the part paid
     at the hotel. Say that Agoda fees are estimates (`≈`) and that Booking.com does not itemise fees.
+    Wego, Skiplagged and Trivago prices can leave out fees that the user pays at the hotel (for example
+    a resort fee). Tell the user this. `hotel_verify.py` shows these fees for Agoda and Trip.com.
 14. **Deal-breakers are keyword counts.** Quote the problem, the count, the date and the guest's
     words. Drop a hotel for a `REPEATED` problem only after you read the quote. If the output says
     `name only, position not checked`, tell the user the match is not confirmed. `hotel_reviews.py`
@@ -178,8 +184,8 @@ python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027
     `merchant_errors` fields in view. A `partial` source, a `fault` source or an `incomplete`
     message means the answer is not complete; say so instead of treating missing rows as zero.
     In `fare_watch.py`, `partial` means that some flights could not be read. It does not record that check.
-    `hotel_fares.py`/`trip_planner.py` exit 2 when Google only returns empty/blocked pages — that
-    is UNKNOWN, not "no hotels".
+    Exit code 2 from `hotel_fares.py` means UNKNOWN, not "no hotels". If Google refuses a request, the
+    tool does not ask Google Hotels again for 10 minutes.
 
 ## Tests (offline, no network)
 ```bash
