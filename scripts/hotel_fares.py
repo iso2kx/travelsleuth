@@ -75,7 +75,7 @@ Hotels UI has no rooms selector).
 "adults_applied": true. For room-level details and fees use --verify (live room
 check via hotel_verify.py, needs a browser).
 """
-import sys, os, re, time, base64, threading
+import sys, os, re, time, base64, json, threading
 from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -139,9 +139,53 @@ _http_local = threading.local()
 
 
 def _http_client():
-    """Kept for callers that still want the primp client (area_search image prefetch);
-    the transport's primp backend owns the thread-local client."""
-    return transport.primp_client(_IMPERSONATE)
+    """The thread's primp client. It does not follow redirects: see _check()."""
+    return transport.primp_client(_IMPERSONATE, False)
+
+
+_REFUSED_KEY, _REFUSED_WAIT_S = ("google_hotels_refused",), 600
+_ELSEWHERE = "best_hotels.py prices hotels without Google"
+
+
+class Refused(ProviderError):
+    """Google refused a request (HTTP 403/429 or its "unusual traffic" page). Not asked again for 10 minutes."""
+
+    def __init__(self, message):
+        super().__init__("google_hotels", message, status=429)
+
+
+class OtherPage(ProviderError):
+    """Google redirected to /travel/search. Its robots.txt disallows that page, so it is not read. Google picks
+    the page per session: on 28 Dec 2026 about half of the new sessions were redirected."""
+
+    def __init__(self):
+        super().__init__("google_hotels", "Google sent its other results page, which this tool does not read")
+
+
+def _not_refused_lately():
+    at = cache_get(_REFUSED_KEY, ttl=_REFUSED_WAIT_S)  # kept on disk: a new run must not ask again either
+    if at:
+        left = max(1, round((_REFUSED_WAIT_S - (time.time() - at)) / 60))
+        raise Refused(f"Google Hotels refused a request; not asked again for {left} more min. {_ELSEWHERE}")
+
+
+def _check(status, location=""):
+    """Raise Refused or OtherPage for an answer that is not the page asked for."""
+    if status in (403, 429) or "/sorry/" in location:
+        cache_set(_REFUSED_KEY, time.time())
+        raise Refused(f"Google Hotels refused the request; not asked again for 10 min. {_ELSEWHERE}")
+    if "/travel/search" in location:
+        raise OtherPage()
+    if status >= 300:
+        raise RuntimeError(f"Google Hotels returned HTTP {status}" + (f" to {location[:60]}" if location else ""))
+
+
+def entity_page(url, client=None, timeout=20):
+    """HTML of one hotel's own Google page."""
+    _not_refused_lately()
+    r = (client or _http_client()).get(url, timeout=timeout)
+    _check(getattr(r, "status_code", 200), transport.location_of(r))
+    return r.text
 
 # ONE currency-aware price regex, shared by the card parser AND the merchant
 # scraper. These were previously two divergent copies and the card one lacked
@@ -189,11 +233,38 @@ def stay_total(text, nights, currency=None):
     return next((v for v in vals[1:] if nights > 1 and 0.9 * stay <= v <= 1.6 * stay), stay)
 
 
+_DATA = re.compile(r"AF_initDataCallback\(\{key: 'ds:0'.*?data:(.*?), sideChannel", re.S)
+
+
+def _page_data(html, nights, currency):
+    """{hotel name: {"total", "lat", "lon"}} from the data inside the plain results page. The total is None
+    unless it is for this number of nights in this currency. A name that two hotels share is left out."""
+    m = _DATA.search(html)
+    try:
+        items = json.loads(m.group(1))[8] if m else []
+    except (ValueError, IndexError, TypeError):
+        return {}
+    out, twice = {}, set()
+    for it in items if isinstance(items, list) else []:
+        try:
+            for b in it[1].values():
+                name, (lat, lon) = b[1].strip(), b[2][0][:2]
+                twice.update({name} & set(out))
+                fact = out[name] = {"total": None, "lat": float(lat), "lon": float(lon)}
+                if b[6][1][3] == currency and b[6][2][8][2] == nights:
+                    found = re.search(_CUR_RE, b[6][2][9][0])
+                    fact["total"] = _price(found.group(1), currency) if found else None
+        except (LookupError, TypeError, ValueError, AttributeError):
+            continue  # not a hotel, or a hotel without a price
+    return {k: v for k, v in out.items() if k not in twice}
+
+
 def parse_cards(html, nights, currency):
-    """Google Hotels results page -> rows; "price" is the total for the whole stay. "estimated": the card
-    shows no total, so the price is the (rounded) nightly price x nights. Google sends one of two pages for the
-    same address; the plain one has another heading class and only nightly prices."""
+    """Google Hotels results page -> rows; "price" is the total for the whole stay. "estimated": neither the
+    card nor the page's data gives a total, so the price is the (rounded) nightly price x nights. The plain page
+    has another heading class than the other one, and its cards show only nightly prices."""
     from selectolax.lexbor import LexborHTMLParser
+    data = _page_data(html, nights, currency)
     floor = _MIN_PER_NIGHT.get(currency, _MIN_PER_NIGHT_DEFAULT) * nights
     rows = []
     for c in LexborHTMLParser(html).css("div.uaTTDe"):
@@ -222,8 +293,12 @@ def parse_cards(html, nights, currency):
                 url = "https://www.google.com" + href
             elif href and href.startswith("http"):
                 url = href
-        rows.append({"name": nm, "price": price, "rating": rating,
-                     "estimated": nights > 1 and not re.search(_CUR_RE + r"\s*total\b", txt),
+        fact = data.get(nm) or {}
+        estimated = nights > 1 and not re.search(_CUR_RE + r"\s*total\b", txt)
+        if estimated and fact.get("total") and 0.9 * price <= fact["total"] <= 1.6 * price:
+            price, estimated = fact["total"], False
+        rows.append({"name": nm, "price": price, "rating": rating, "estimated": estimated,
+                     "lat": fact.get("lat"), "lon": fact.get("lon"),
                      "nights_on_card": int(nmatch.group(1)) if nmatch else None,
                      "url": url, "merchant": None, "offers": None,
                      "merchant_status": "not_requested"})
@@ -286,14 +361,10 @@ def fetch_offers(entity_href, client=None, timeout=20, retries=1, _page_cache=No
     result = {"status": "error", "offers": []}
     for attempt in range(max(1, int(retries) + 1)):
         try:
-            if client is None:
-                html = transport.request_text(
-                    url, source="google_hotels",
-                    policy=transport.HttpPolicy(retries=0, timeout=timeout, backend="primp",
-                                                impersonate=_IMPERSONATE))
-            else:
-                html = client.get(url, timeout=timeout).text
-            doc = _P(html)
+            doc = _P(entity_page(url, client, timeout))
+        except Refused:
+            result = {"status": "error", "offers": []}
+            break
         except Exception:
             result = {"status": "error", "offers": []}
             if attempt < retries:
@@ -362,6 +433,7 @@ def fetch(params, location):
         pass
     if not location:
         raise InputError("No location provided for hotel search.")
+    _not_refused_lately()
     slug = location.strip().replace(" ", "+").lower()
     # Google Hotels fingerprints TLS: this one source needs Chrome impersonation.
     # min_gap=0: run() paces and retries, so a second wait here would only double the gap.
@@ -369,17 +441,19 @@ def fetch(params, location):
         return transport.request_text(
             f"https://www.google.com/travel/hotels/{slug}", source="google_hotels",
             policy=transport.HttpPolicy(retries=0, timeout=30, backend="primp",
-                                        impersonate=_IMPERSONATE, params=params, min_gap=0))
+                                        impersonate=_IMPERSONATE, params=params, min_gap=0,
+                                        follow_redirects=False))
     except ProviderError as e:
         if e.status:
-            raise RuntimeError(f"Google Hotels returned HTTP {e.status}") from None
+            _check(e.status, getattr(e.__cause__, "location", ""))
         raise RuntimeError(f"Google Hotels fetch failed: {e.message}") from None
 
 
 def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4, cache_ttl=3600,
         merchants=False, max_workers=6, merchant_retries=1, _page_cache=None, children_ages=()):
     """-> (nights, lowest total, rows). Raises RuntimeError when neither a priced hotel nor a clean
-    answer could be read on any try (offline, HTTP 429, or an empty/blocked results page). An empty
+    answer could be read on any try (offline, or an empty results page), and Refused at once when Google
+    refuses. An empty
     page used to read as 'no hotels here'; it is indistinguishable from a block or consent wall.
     A city with hotels but none priced is reported as this RuntimeError too: we do not quote that
     silence as a price or as proof that nothing exists."""
@@ -393,7 +467,7 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
     kid_ages = tuple(int(a) for a in (children_ages or ()))
     if any(not 0 <= a <= 17 for a in kid_ages):
         raise InputError(f"child ages must be between 0 and 17, got {list(kid_ages)!r}")
-    key = ("hotel_fares", "stay-total-occ-v2", location, checkin, checkout, currency,
+    key = ("hotel_fares", "stay-total-occ-v3", location, checkin, checkout, currency,
            bool(merchants), int(limit), max(1, int(adults)), kid_ages)
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
@@ -405,9 +479,15 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
         throttle()  # process-wide pacing; Google returns empty on rapid-fire
         try:
             res = fetch({"ts": ts, "hl": "en", "curr": currency}, location)
-        except InputError:
+        except (InputError, Refused):
             raise
-        except Exception as e:  # HTTP 429 after a burst, no network, timeout: back off and retry
+        except OtherPage as e:  # not a fault: a new session can get the page that this tool reads
+            transport.new_primp_client()
+            if attempt + 1 < tries:
+                backoff(attempt)
+                continue
+            raise RuntimeError(f"{e.message}, on {tries} tries; run again later. {_ELSEWHERE}") from None
+        except Exception as e:  # no network, timeout, server error: back off and retry
             pace_fault()
             if attempt + 1 < tries:
                 backoff(attempt)

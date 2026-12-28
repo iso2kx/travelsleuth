@@ -97,11 +97,13 @@ def _source_google(city, keyword, ci, co, poi, *, currency, adults, children, ch
         return [], f"{type(e).__name__}: {e}"
 
     def one(r):
+        if r.get("lat") is not None:
+            return r["lat"], r["lon"]  # from the results page: no extra request
         u = r.get("url")
         if not u:
             return None
         try:
-            t = HF._http_client().get(u).text
+            t = HF.entity_page(u)
         except Exception:
             return None
         return _google_coords_from_html(t, r["name"])

@@ -54,6 +54,32 @@ def test_google_hotels_plain_page_fixture():
     assert "nightly price" not in G._fmt_hotel(b[0], 3, "USD", False, False)[0]
 
 
+def test_google_hotels_page_data_fixture():
+    """The plain page's own data holds the stay total and the position of each hotel (saved pages, 28 Dec 2026)."""
+    import json
+
+    def item(name, total, nights=3, cur="USD"):
+        price = [None, ["$124", None, 123.755, None, 124], None, None, [], None, None, [],
+                 [[2027, 4, 14], [2027, 4, 17], nights, 1], [total]]
+        return [None, {"179305178": [None, name, [[36.12, -115.17], []], None, None, None,
+                                     [None, [[175, 0], None, None, cur], price]]}]
+
+    def page(*items):
+        names = dict.fromkeys(i[1]["179305178"][1] for i in items)
+        cards = "".join(f"<div class='uaTTDe'><h2 class='Cx32Ud'>{n}</h2><b>$124</b></div>" for n in names)
+        data = json.dumps([None] * 8 + [[[None, {"185611426": []}], *items]])
+        return cards + "<script>AF_initDataCallback({key: 'ds:0', hash: '1', data:" + data + ", sideChannel: {}});</script>"
+
+    def read(*items):
+        return [(r["price"], r["estimated"], r["lat"], r["lon"]) for r in G.parse_cards(page(*items), 3, "USD")]
+    assert read(item("Treasure Island", "$371")) == [(371, False, 36.12, -115.17)]
+    for wrong in (item("A", "$248", nights=2), item("A", "$371", cur="EUR"), item("A", "$9,999"), item("A", None)):
+        assert read(wrong) == [(372, True, 36.12, -115.17)], wrong  # not this stay: nightly price x 3
+    assert read(item("A", "$371"), item("A", "$390")) == [(372, True, None, None)]  # two hotels with one name
+    broken = page(item("A", "$371")).replace("data:[", "data:[[")
+    assert [(r["price"], r["estimated"]) for r in G.parse_cards(broken, 3, "USD")] == [(372, True)]
+
+
 def test_booking_agoda_tripcom_rows_fixture():
     raw = {
         "name": "Secret Patio Lisbon", "price": "€ 231.50", "score": "Scored 8.7 | 8.7 | Very Good | 1.2K reviews",

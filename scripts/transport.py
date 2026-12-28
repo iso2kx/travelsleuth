@@ -46,24 +46,35 @@ class HttpPolicy:
     params: dict[str, Any] | None = None
     min_gap: float | None = None     # seconds between requests to the host; None = adaptive gap,
     #                                  0 = not paced here (photos, or the caller paces)
+    follow_redirects: bool = True    # primp only; False: a redirect raises, with its `location`
 
 
 class HttpStatusError(OSError):
     """An impersonating backend got an HTTP error status (urllib raises its own HTTPError)."""
 
-    def __init__(self, status):
-        self.status = status
+    def __init__(self, status, location=""):
+        self.status, self.location = status, location
         super().__init__(f"HTTP Error {status}")
 
 
-def primp_client(impersonate: str = "chrome"):
+def primp_client(impersonate: str = "chrome", follow_redirects: bool = True):
     """One primp client per thread (TLS/HTTP setup is expensive, clients are not thread-safe)."""
-    c = getattr(_PRIMP_LOCAL, "client", None)
-    if c is None or getattr(_PRIMP_LOCAL, "impersonate", None) != impersonate:
+    c, kind = getattr(_PRIMP_LOCAL, "client", None), (impersonate, follow_redirects)
+    if c is None or getattr(_PRIMP_LOCAL, "kind", None) != kind:
         import primp
-        c = _PRIMP_LOCAL.client = primp.Client(impersonate=impersonate)
-        _PRIMP_LOCAL.impersonate = impersonate
+        c = _PRIMP_LOCAL.client = primp.Client(impersonate=impersonate, **({} if follow_redirects else {"follow_redirects": False}))
+        _PRIMP_LOCAL.kind = kind
     return c
+
+
+def new_primp_client():
+    """The next request of this thread starts a new session."""
+    _PRIMP_LOCAL.client = None
+
+
+def location_of(response):
+    """The address that a redirect points to, or ""."""
+    return next((v for k, v in dict(getattr(response, "headers", None) or {}).items() if k.lower() == "location"), "")
 
 
 def _fetch_once(url, p, method, data, headers):
@@ -78,8 +89,10 @@ def _fetch_once(url, p, method, data, headers):
     if p.backend == "primp":
         if method.upper() != "GET":
             raise ValueError("the primp backend supports GET only")
-        r = primp_client(p.impersonate or "chrome").get(url, params=p.params, headers=headers,
-                                                        timeout=p.timeout)
+        r = primp_client(p.impersonate or "chrome", p.follow_redirects).get(url, params=p.params, headers=headers,
+                                                                            timeout=p.timeout)
+        if not p.follow_redirects and 300 <= r.status_code < 400:
+            raise HttpStatusError(r.status_code, location_of(r))
         if r.status_code >= 400:
             raise HttpStatusError(r.status_code)
         body = getattr(r, "content", None)

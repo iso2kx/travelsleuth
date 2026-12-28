@@ -718,6 +718,86 @@ def test_google_hotels_retries_and_never_caches_nothing():
             assert len(r) == 3 and all(s["error"] and s["lowest"] is None for s in r)
 
 
+class _GoogleHotels:
+    """Fake Google: answers in turn; each new client is counted. An answer is (status, location, body)."""
+    def __init__(self, *answers):
+        self.answers, self.asked, self.clients = list(answers), [], 0
+
+    def Client(self, impersonate=None, follow_redirects=True):
+        assert follow_redirects is False, "the redirect goes to a page that robots.txt disallows"
+        self.clients += 1
+        return self
+
+    def get(self, url, **k):
+        self.asked.append(url)
+        status, to, body = self.answers.pop(0)
+        return type("R", (), {"status_code": status, "headers": {"Location": to} if to else {}, "text": body,
+                              "content": body.encode()})()
+
+
+@contextlib.contextmanager
+def _google_hotels(*answers):
+    import hotel_fares as G
+    import transport
+    web = _GoogleHotels(*answers)
+    old = sys.modules.get("primp")
+    sys.modules["primp"] = web
+    transport.new_primp_client()
+    _common.cache_clear()
+    try:
+        with patched(G, backoff=lambda *a: None, throttle=lambda *a, **k: None):
+            yield web
+    finally:
+        sys.modules.pop("primp") if old is None else sys.modules.__setitem__("primp", old)
+        transport.new_primp_client()
+        _common.cache_clear()
+
+
+_GH_PAGE = (200, "", "<div class='uaTTDe'><h2>Hotel A</h2><a href='/travel/hotels/entity/1'></a><b>€100 €300 total 3 nights</b></div>")
+_GH_OTHER = (302, "https://www.google.com/travel/search?q=lisbon", "")
+
+
+def test_google_hotels_other_page_is_asked_again():
+    import hotel_fares as G
+    with _google_hotels(_GH_OTHER, _GH_OTHER, _GH_PAGE) as web:
+        assert G.run("Lisbon", IN, OUT, currency="EUR")[1] == 300
+        assert len(web.asked) == 3 and web.clients == 3, (web.asked, web.clients)  # one session keeps its page
+        assert all("/travel/hotels/lisbon" in u for u in web.asked), web.asked
+    with _google_hotels(_GH_OTHER, _GH_OTHER) as web:
+        e = raises(RuntimeError, G.run, "Lisbon", IN, OUT, currency="EUR", tries=2)
+        assert "other results page" in e and "best_hotels.py" in e, e
+
+
+def test_google_hotels_refusal_stops():
+    import hotel_fares as G
+    for no in ((429, "", ""), (403, "", ""), (302, "https://www.google.com/sorry/index?continue=x", "")):
+        with _google_hotels(no, _GH_PAGE) as web:
+            e = raises(RuntimeError, G.run, "Lisbon", IN, OUT, currency="EUR")
+            assert "refused" in e and "best_hotels.py" in e, e
+            raises(RuntimeError, G.run, "Porto", IN, OUT, currency="EUR")  # also another search, for 10 minutes
+            assert G.fetch_offers("/travel/hotels/entity/1", client=web)["status"] == "error"
+            assert len(web.asked) == 1, web.asked
+    with _google_hotels((429, "", ""), _GH_PAGE) as web:  # a refusal of a seller page counts too
+        assert G.fetch_offers("/travel/hotels/entity/1", client=web, retries=3)["status"] == "error"
+        raises(RuntimeError, G.run, "Lisbon", IN, OUT, currency="EUR")
+        assert len(web.asked) == 1, web.asked
+
+
+def test_area_google_uses_positions_from_the_page():
+    import area_search as A
+    row = {"name": "Hotel A", "price": 300, "rating": 4.2, "url": "https://www.google.com/travel/hotels/entity/1"}
+    opened = []
+    common = dict(currency="EUR", adults=1, children=0, children_ages=(), rooms=1, km=2, limit=30, port=None, pages=1)
+
+    def entity(url):
+        opened.append(url)
+        return 'x data:[[null,"Hotel B",[[38.71,-9.14],["addr"]]'
+    with patched(A.HF, run=lambda *a, **k: (3, 300, [{**row, "lat": 38.71, "lon": -9.14}, {**row, "name": "Hotel B"}]),
+                 entity_page=entity):
+        rows, err = A._source_google("Lisbon", "Baixa", IN, OUT, {"lat": 38.71, "lon": -9.14}, **common)
+    assert err is None and [r["name"] for r in rows] == ["Hotel A", "Hotel B"] and len(opened) == 1, (rows, opened)
+
+
 def test_names_in_other_scripts():
     import hotel_compare as C
     import hotel_watch as W
