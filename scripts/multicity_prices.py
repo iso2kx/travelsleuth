@@ -1,18 +1,22 @@
 #!/usr/bin/env python
-"""Price a single MULTI-CITY ticket (one PNR, multiple legs) via the `fli` library.
+"""Price a multi-city itinerary from live Google Flights quotes.
 
-First source: Google's own page in a real browser (gf_browser.py), because the plain page has no
-multi-city rows. When no browser works, fli asks Google's internal API (N FlightSegments +
-TripType.MULTI_CITY), which fails often since August 2026. Both give the itinerary TOTAL on one ticket.
+Default mode (auto) first asks for ONE ticket for all legs: Google's own page in a real browser
+(gf_browser.py), because the plain page has no multi-city rows, then Google's old endpoint through fli,
+which often fails since August 2026. When both fail, auto prices each leg on the results page and adds
+up SEPARATE tickets. Use --mode separate to skip the one-ticket search, or --mode one-ticket to require
+a single ticket and fail if Google will not price it.
 
 CLI:
-    python multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20 --currency USD
+    python multicity_prices.py JFK:LHR:2027-03-10 LHR:CDG:2027-03-14 CDG:JFK:2027-03-20 --currency USD
     # only leg-1 flights departing 16:00 or later:
     python multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20 --leg1-from-hour 16
+    python multicity_prices.py ... --mode separate
 
 Each positional arg is one leg as DEP:ARR:YYYY-MM-DD.
 
 """
+import itertools
 import os
 import sys
 
@@ -34,6 +38,9 @@ install_fli_error_detection()  # Google's HTTP-200 error answer raises instead o
 
 _CABIN = {"economy": SeatType.ECONOMY, "premium": SeatType.PREMIUM_ECONOMY,
           "business": SeatType.BUSINESS, "first": SeatType.FIRST}
+SEPARATE_WARNING = (
+    "SEPARATE TICKETS: each leg is booked separately; a missed connection is not protected by "
+    "the other airline, bags may need re-checking, and fare/change rules apply per ticket.")
 
 
 def _apts(spec):
@@ -102,6 +109,9 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
     return None
 
 
+multicity.note = None  # what the last one-ticket search did not check
+
+
 def itineraries(legs, currency=None, **party):
     """Return [(total_price, [FlightResult per leg]), ...] sorted cheapest-first.
 
@@ -128,6 +138,53 @@ def _hm(minutes):
         return "?"
     h, m = divmod(int(minutes), 60)
     return f"{h}h{m:02d}m"
+
+
+def _row_json(r, dep, arr, date):
+    """Compact JSON form of one flight_prices row for a separate-ticket leg."""
+    return {
+        "from": dep, "to": arr, "date": date, "price": r.get("price"),
+        "airlines": r.get("airlines"), "stops": r.get("stops"),
+        "dur_min": r.get("dur_min"), "depart": r.get("depart"), "arrive": r.get("arrive"),
+        "plus_days": r.get("plus_days"),
+        "flight_numbers": r.get("flight_numbers") or [],
+        "self_transfer": bool(r.get("self_transfer")),
+        "book_url": r.get("book_url"), "flight_url": r.get("flight_url"),
+    }
+
+
+def separate_itineraries(legs, currency=None, *, adults=1, children=0, cabin="economy",
+                         per_leg=3, top=6):
+    """Price each leg independently on the public results page and sum the cheapest options.
+
+    Returns [(total, [leg_dict, ...]), ...]. This is explicitly NOT one-ticket pricing; callers
+    must show the separate-ticket warning. Raises SearchBackendError if a leg could not be priced;
+    returns [] only when Google answered every leg with no flights.
+    """
+    from flight_prices import fares
+    per_leg_rows = []
+    for dep, arr, date in legs:
+        rows = fares(dep, arr, date, currency=currency, adults=adults, children=children, cabin=cabin)
+        if not rows:
+            return []
+        per_leg_rows.append(rows[:max(1, int(per_leg))])
+    combos = []
+    for combo in itertools.product(*per_leg_rows):
+        total = round(sum(float(r["price"]) for r in combo), 2)
+        legs_out = [_row_json(r, dep, arr, date)
+                    for r, (dep, arr, date) in zip(combo, legs)]
+        combos.append((total, legs_out))
+    combos.sort(key=lambda x: x[0])
+    seen, out = set(), []
+    for total, parts in combos:
+        key = tuple(tuple(p.get("flight_numbers") or []) for p in parts)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((total, parts))
+        if len(out) >= top:
+            break
+    return out
 
 
 def _leg_str(fr):
@@ -195,10 +252,21 @@ def _leg_json(fr):
     }
 
 
+def _row_str(r):
+    arr = str(r.get("arrive") or "?")
+    if r.get("plus_days"):
+        arr += f"(+{r['plus_days']})"
+    return (f"{r.get('airlines') or '?'} | {r.get('depart') or '?'}->{arr} | "
+            f"{r.get('stops')}stop {_hm(r.get('dur_min'))}")
+
+
 def _main(argv):
     import argparse
-    ap = argparse.ArgumentParser(description="Price a multi-city ticket via fli.")
+    ap = argparse.ArgumentParser(description="Price a multi-city itinerary via Google Flights.")
     ap.add_argument("legs", nargs="+", help="each leg as DEP:ARR:YYYY-MM-DD")
+    ap.add_argument("--mode", choices=("auto", "one-ticket", "separate"), default="auto",
+                    help="auto: try one ticket, fall back to per-leg public page; "
+                         "one-ticket: require one PNR; separate: price each leg independently")
     ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
     ap.add_argument("--adults", type=int, default=None, help="default: your settings")
     ap.add_argument("--children", type=int, default=None, help="default: your settings")
@@ -217,12 +285,34 @@ def _main(argv):
         if len(parts) != 3:
             raise InputError(f"bad leg {s!r}: expected DEP:ARR:YYYY-MM-DD")
         legs.append((parts[0].strip().upper(), parts[1].strip().upper(), parts[2].strip()))
-    its = itineraries(legs, currency=a.currency, adults=a.adults, children=a.children, cabin=a.cabin)
+    ticket_mode = "one_ticket"
+    native_error = None
+    its = []
+    if a.mode in ("auto", "one-ticket"):
+        try:
+            kw = {"retries": 1} if a.mode == "auto" else {}
+            its = itineraries(legs, currency=a.currency, adults=a.adults,
+                              children=a.children, cabin=a.cabin, **kw)
+        except (SearchBackendError, SearchUnavailable) as e:
+            native_error = e
+            if a.mode == "one-ticket":
+                raise
+    if a.mode in ("auto", "separate") and not its:
+        ticket_mode = "separate_tickets"
+        its = separate_itineraries(legs, currency=a.currency, adults=a.adults,
+                                   children=a.children, cabin=a.cabin, top=a.top)
+        if not its and native_error is not None:
+            raise native_error
 
     def _payload(rows):
         return {"legs": [" -> ".join(x) for x in legs], "currency": a.currency,
-                "adults": a.adults, "children": a.children, "cabin": a.cabin, "note": multicity.note,
-                "itineraries": [{"total": t, "legs": [_leg_json(lr) for lr in lrs]}
+                "adults": a.adults, "children": a.children, "cabin": a.cabin,
+                "mode": ticket_mode,
+                "note": multicity.note if ticket_mode == "one_ticket" else None,
+                "warning": SEPARATE_WARNING if ticket_mode == "separate_tickets" else None,
+                "one_ticket_error": str(native_error)[:200] if native_error else None,
+                "itineraries": [{"total": t, "legs": ([_leg_json(lr) for lr in lrs]
+                                                       if ticket_mode == "one_ticket" else lrs)}
                                 for t, lrs in rows[:a.top]]}
 
     if not its:
@@ -233,8 +323,15 @@ def _main(argv):
             print("No fares (thin route or rate-limited; retry).")
         return 1
     if a.leg1_from_hour is not None:
+        def _dep_hour(lr):
+            if isinstance(lr, dict):
+                try:
+                    return int(str(lr.get("depart") or "0").split(":")[0])
+                except ValueError:
+                    return None
+            return lr.legs[0].departure_datetime.hour if lr.legs else None
         its = [(t, lrs) for t, lrs in its
-               if lrs[0].legs and lrs[0].legs[0].departure_datetime.hour >= a.leg1_from_hour]
+               if _dep_hour(lrs[0]) is not None and _dep_hour(lrs[0]) >= a.leg1_from_hour]
         if not its:
             if a.json:
                 import json
@@ -249,10 +346,14 @@ def _main(argv):
     label = " + ".join(f"{d}->{ar} {dt}" for d, ar, dt in legs)
     who = f"{a.adults} adult(s)" + (f" + {a.children} child(ren)" if a.children else "")
     print(f"MULTI-CITY {label}  ({a.currency}, {who}, {a.cabin})\n")
+    if ticket_mode == "separate_tickets":
+        print(SEPARATE_WARNING + "\n")
     for total, lrs in its[:a.top]:
         print(f"{a.currency} {int(total)} TOTAL")
         for i, lr in enumerate(lrs, 1):
-            if a.detail:
+            if ticket_mode == "separate_tickets":
+                print(f"    leg{i}: {_row_str(lr)}")
+            elif a.detail:
                 dl = _leg_detail(lr)
                 print(f"    leg{i}: {dl[0]}")
                 for extra in dl[1:]:
@@ -260,7 +361,7 @@ def _main(argv):
             else:
                 print(f"    leg{i}: {_leg_str(lr)}")
         print()
-    if multicity.note:
+    if multicity.note and ticket_mode == "one_ticket":
         print(f"ℹ️ {multicity.note}")
     return 0
 

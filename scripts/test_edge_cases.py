@@ -1411,6 +1411,31 @@ def test_multicity_total_is_the_last_legs():
         os.environ["FTP_FLIGHT_BROWSER"] = "off"
 
 
+def test_multicity_falls_back_to_separate_tickets():
+    """When the gated one-ticket RPC fails, auto mode still returns live-quote-based separate legs."""
+    import multicity_prices as M
+
+    def boom(*a, **k):
+        raise M.SearchBackendError(13, 300)
+
+    def sep(legs, **k):
+        return [(336.0, [
+            {"from": "JFK", "to": "LHR", "date": IN, "price": 200.0, "airlines": "BA",
+             "stops": 0, "dur_min": 420, "depart": "10:00", "arrive": "22:00"},
+            {"from": "LHR", "to": "CDG", "date": OUT, "price": 136.0, "airlines": "AF",
+             "stops": 0, "dur_min": 80, "depart": "09:00", "arrive": "11:20"},
+        ])]
+
+    with patched(M, itineraries=boom, separate_itineraries=sep):
+        code, out, err = run_main(M._main, [f"JFK:LHR:{IN}", f"LHR:CDG:{OUT}",
+                                            "--mode", "auto", "--json"])
+    assert code == 0, (code, out, err)
+    d = json.loads(out)
+    assert d["mode"] == "separate_tickets" and d["warning"]
+    assert d["itineraries"][0]["total"] == 336.0 and len(d["itineraries"][0]["legs"]) == 2
+    assert "gRPC 13" in d["one_ticket_error"]
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

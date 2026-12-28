@@ -58,7 +58,7 @@ An agent or a cron job never sees a prompt: it gets the defaults and one notice 
 | Reviews/guest photos for one hotel | `hotel_reviews.py` | Deal-breakers with quotes and guest photos |
 | Watch a booked hotel / a fare | `hotel_watch.py` / `fare_watch.py` | Cron-safe; exit 3 = alert; never books/cancels |
 | Whole multi-stop trip | `trip_planner.py` | Flights + hotel ballparks; check `TOTAL INCOMPLETE` |
-| Split tickets / multi-city / nearby dates | `split_tickets.py`, `multicity_prices.py`, `best_fares.py --flex N` | Separate-ticket and one-ticket pricing |
+| Split tickets / multi-city / nearby dates | `split_tickets.py`, `multicity_prices.py`, `best_fares.py --flex N` | Separate-ticket and one-ticket pricing; multi-city falls back to separate legs with a warning |
 | Where can I go cheaply? | `discover.py` (or `explore.py` with its venv) | Multi-destination scan; `--prefilter N` shortlists with one Skiplagged call |
 | Baggage allowance per fare | `tripcom_flights.py` | Checked-bag column (robots.txt restricts it) |
 
