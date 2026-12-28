@@ -13,7 +13,7 @@ Searches are for 1 adult, 1 room, private rooms, guest score 8+ (Trip.com list f
 Photo grids -> ~/.cache/travelsleuth/hotelimgs/grid_<hotelId>.jpg (FTP_PHOTO_DIR to change) ;
 view them before recommending. Needs ffmpeg on PATH (or FFMPEG=/path/to/ffmpeg).
 """
-import argparse, json, math, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
+import argparse, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -27,6 +27,7 @@ FF = os.environ.get("FFMPEG") or "ffmpeg"
 CUR = None  # set in main(): --currency, else your settings.py currency
 W, H, COLS, MAXIMG = 450, 300, 4, 16          # 450x300 cells: 400x267 broke ffmpeg pad on 3:2 photos
 
+from geo import km  # noqa: E402
 
 # ---------- CDP helpers ----------
 def _tab():
@@ -48,11 +49,6 @@ def _ev(cdp, expr):
     return r.get("result", {}).get("value")
 
 
-def km(a, b):
-    R = 6371; p1, p2 = math.radians(a[0]), math.radians(b[0]); dl = math.radians(b[1] - a[1]); dp = p2 - p1
-    return 2 * R * math.asin(math.sqrt(math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2))
-
-
 # ---------- area search ----------
 def filter_near(rows, lat, lon, max_km=None):
     """Rows with coordinates, each tagged with km from (lat, lon); drop rows without coords or outside max_km."""
@@ -71,41 +67,47 @@ def resolve_poi(keyword, city=None):
     """keyword -> (poiId, lat, lon, name) via Trip.com's own suggest API (prefers a metro-station hit).
 
     Passing city makes ambiguous names resolve in that city ("Opera House" + Sydney -> Sydney
-    Opera House, not Ho Chi Minh City's Opera House Metro Station)."""
-    queries = [f"{keyword}, {city}", keyword] if city else [keyword]
+    Opera House, not Ho Chi Minh City's Opera House Metro Station). A hit outside the city is dropped."""
+    import geo
+    queries, area = [f"{keyword}, {city}", keyword] if city else [keyword], None
+    if city:
+        try:
+            area = geo.city_area(city)
+        except geo.GeoUnavailable as e:
+            print(f"⚠️ {e}: check that the place found is in {city}", file=sys.stderr)
+        if area is None:
+            queries = queries[:1]  # without the city's position, the bare name can be anywhere
     tab, cdp = _tab()
+    hits = []
     try:
         cdp("Page.enable", {})
         cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/?locale={hv._locale()}&curr={CUR}"}); time.sleep(7)
-        ks = []
         for q in queries:
             body = {"queryInfo": {"keyword": q, "actionType": "destination"},
                     "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-XX", "currency": "USD", "isSSR": False}}
             js = ("(async()=>{const r=await fetch('/restapi/soa2/34951/getHotelKeywords',{method:'POST',credentials:'include',"
                   "headers:{'content-type':'application/json'},body:" + json.dumps(json.dumps(body)) + "});return JSON.stringify(await r.json())})()")
             ks = (((json.loads(_ev(cdp, js)).get("data") or {}).get("mainKeywordList") or {}).get("keywords")) or []
-            if ks:
+            for k in ks:
+                c = (k.get("keyword") or {}).get("keywordContentInfo") or {}
+                g = next((x for x in c.get("coordinateItemList") or [] if x.get("coordinateType") == "NORMAL"), {})
+                if not g.get("latitude") or c.get("tripType") == "H":       # H = a hotel, not an area
+                    continue
+                lat, lon = float(g["latitude"]), float(g["longitude"])
+                if area is None or geo.in_city(area, lat, lon):
+                    hits.append((c.get("tripType"), str(c.get("keywordId")), lat, lon, c.get("keyword")))
+            if hits:
                 break
     finally:
         _close(tab)
-    hits = []
-    for k in ks:
-        c = (k.get("keyword") or {}).get("keywordContentInfo") or {}
-        g = next((x for x in c.get("coordinateItemList") or [] if x.get("coordinateType") == "NORMAL"), {})
-        if g.get("latitude") and c.get("tripType") != "H":       # H = a hotel, not an area
-            hits.append((c.get("tripType"), str(c.get("keywordId")), float(g["latitude"]), float(g["longitude"]), c.get("keyword")))
     if not hits:
         # Trip.com's suggest service is city/POI biased; fall back to OSM/Nominatim for a
         # coordinate-only area. area_rows then uses the city list with a km radius because
         # there is no Trip.com POI id to filter on.
-        try:
-            import geo
-            p = geo.resolve(city, keyword)
-        except Exception:
-            p = None
+        p = geo.resolve(city, keyword)
         if p:
             return "", float(p["lat"]), float(p["lon"]), p["name"] or keyword
-        raise SystemExit(f"no area POI for {keyword!r}: try the metro-station name")
+        raise SystemExit(f"no area POI for {keyword!r}{f' in {city}' if city else ''}: try the metro-station name")
     if re.search(r"(?i)station|metro|subway|underground|train|ferry|bus|airport", keyword):
         hits.sort(key=lambda h: h[0] != "MT")                     # station first when asked for one
     else:

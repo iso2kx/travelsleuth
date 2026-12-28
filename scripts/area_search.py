@@ -63,16 +63,19 @@ def resolve_place(city, keyword, near=None, port=None, currency="USD"):
     if near is not None:
         return {"name": keyword, "lat": float(near[0]), "lon": float(near[1]), "source": "coords"}
     import geo
-    p = geo.resolve(city, keyword)
-    if p:
-        return {"name": p["name"], "lat": float(p["lat"]), "lon": float(p["lon"]),
-                "source": p.get("source", "nominatim")}
-    TV.CUR = currency
-    TV.PORT = HV._port(port)
     try:
+        p, why = geo.resolve(city, keyword), f"OpenStreetMap lists no {keyword!r} in {city}"
+    except geo.GeoUnavailable as e:
+        p, why = None, str(e)
+    if p:
+        return p
+    TV.CUR = currency
+    try:
+        TV.PORT = HV._port(port)
         _pid, lat, lon, name = TV.resolve_poi(keyword, city)
-    except SystemExit as e:
-        raise RuntimeError(f"could not resolve {keyword!r}: {e}")
+    except (SystemExit, RuntimeError, OSError) as e:
+        raise RuntimeError(f"{why}. Trip.com's place search gave no answer either ({str(e).splitlines()[0][:120]}). "
+                           "Check the spelling, or give the position with --near LAT,LON") from None
     return {"name": name, "lat": float(lat), "lon": float(lon), "source": "tripcom"}
 
 
@@ -254,6 +257,8 @@ def _main(argv):
     p = r["poi"]
     print(f"{p['name']} ({p['lat']:.4f}, {p['lon']:.4f}) within {a.km:g} km — {r['city']} "
           f"{r['checkin']} to {r['checkout']}, {r['currency']}")
+    if p.get("attribution"):
+        print(f"place data {p['attribution']}")
     for src in r["sources"]:
         v = r["sources"][src]
         print(f"\n{src}: {v['count']} hotel(s)" + (f" — {v['error']}" if v["error"] else ""))

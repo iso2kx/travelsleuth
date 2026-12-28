@@ -557,11 +557,100 @@ def test_checkin_window():
 def test_geocoder():
     import hotel_verify as V
     assert V._geocode("38.7139, -9.1394") == (38.7139, -9.1394)
-    with patched(V.time, sleep=lambda s: None):
-        with patched(V, _http_json=_offline):
-            assert V._geocode("Rossio, Lisbon") is None
-        with patched(V, _http_json=lambda *a, **k: [{"lat": "38.7", "lon": "-9.1"}]):
-            assert V._geocode("Rossio, Lisbon") == (38.7, -9.1)  # one network error is not remembered
+    err = io.StringIO()
+    with _osm(None), contextlib.redirect_stderr(err):
+        assert V._geocode("Rossio, Lisbon") is None
+    assert "did not complete" in err.getvalue(), err.getvalue()
+    with _osm({"Rossio, Lisbon": [("Rossio", 38.7, -9.1)]}):
+        assert V._geocode("Rossio, Lisbon") == (38.7, -9.1)
+
+
+def test_place_search_cache():
+    """An answer is remembered, also an empty one; a network error is not."""
+    import geo
+    kept = {}
+    with _osm(None) as web, patched(geo, cache_get=lambda k, ttl=0: kept.get(k), cache_set=kept.__setitem__):
+        raises(geo.GeoUnavailable, geo.nominatim, "Rossio")
+        assert not kept
+        web.places = {"Rossio": [("Rossio", 38.7, -9.1)]}
+        assert geo.nominatim("Rossio")[0]["lat"] == 38.7 and geo.nominatim("Atlantis") == []
+        web.places = None
+        assert geo.nominatim("Rossio")[0]["lat"] == 38.7 and geo.nominatim("Atlantis") == []
+
+
+class _Osm:
+    """Fake OpenStreetMap place search: {query: [(name, lat, lon), ...]}; places=None = no network."""
+    def __init__(self, places):
+        self.places, self.asked = places, []
+
+    def __call__(self, req, timeout=0):
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["q"][0]
+        self.asked.append(q)
+        if self.places is None:
+            raise OSError("no network")
+        return io.BytesIO(json.dumps([{"name": n, "lat": str(a), "lon": str(b), "display_name": n}
+                                      for n, a, b in self.places.get(q, [])]).encode())
+
+
+@contextlib.contextmanager
+def _osm(places):
+    import geo
+    web = _Osm(places)
+    with patched(geo.urllib.request, urlopen=web), patched(geo.time, sleep=lambda s: None), \
+            patched(geo, cache_get=lambda *a, **k: None, cache_set=lambda *a, **k: None):
+        yield web
+
+
+_SG, _NY = ("Singapore", 1.35, 103.82), ("Times Square", 40.758, -73.985)
+
+
+def test_place_lookup_stays_in_the_city():
+    import geo
+    with _osm({"Singapore": [_SG], "Times Square": [_NY]}):
+        assert geo.resolve("Singapore", "Times Square") is None  # New York is not an answer
+    local = ("Times Square Cafe", 1.30, 103.85)
+    with _osm({"Singapore": [_SG], "Times Square": [_NY, local]}):
+        assert geo.resolve("Singapore", "Times Square")["name"] == local[0]  # the bare name may find it in the city
+    with _osm({"Orchard, Singapore": [("Orchard", 1.304, 103.832)], "Singapore": [_SG]}):
+        assert geo.resolve("Singapore", "Orchard")["lat"] == 1.304
+    with _osm({"Times Square": [_NY]}):  # the city is unknown: the bare name proves nothing
+        assert geo.resolve("Nowhere", "Times Square") is None
+
+
+def test_failed_place_lookup_is_not_not_found():
+    import area_search as A
+    import geo
+    with _osm(None):
+        raises(geo.GeoUnavailable, geo.resolve, "Singapore", "Orchard")
+
+    def no_poi(*a):
+        raise SystemExit("no area POI")
+    for places, want in ((None, "did not complete"), ({"Singapore": [_SG]}, "lists no 'Orchard' in Singapore")):
+        with _osm(places), patched(A.HV, _port=lambda p: 1), patched(A.TV, resolve_poi=no_poi, PORT=None):
+            try:
+                A.resolve_place("Singapore", "Orchard")
+                raise AssertionError("must raise")
+            except RuntimeError as e:
+                assert want in str(e) and "--near" in str(e), e
+
+
+def test_tripcom_place_stays_in_the_city():
+    import tripcom_value as T
+
+    def hit(name, lat, lon):
+        return {"keyword": {"keywordContentInfo": {"tripType": "LM", "keywordId": 7, "keyword": name, "coordinateItemList": [
+            {"coordinateType": "NORMAL", "latitude": lat, "longitude": lon}]}}}
+
+    def run(places, *answers):
+        left = [json.dumps({"data": {"mainKeywordList": {"keywords": a}}}) for a in answers]
+        with _osm(places), patched(T, _tab=lambda: ({"id": "1"}, lambda *a: None), _close=lambda t: None,
+                                   _ev=lambda cdp, js: left.pop(0)):
+            return T.resolve_poi("Times Square", "Singapore")
+    ny, sg = hit(*_NY), hit("Times Square SG", 1.30, 103.85)
+    raises(SystemExit, run, {"Singapore": [_SG]}, [ny], [ny])
+    assert run({"Singapore": [_SG]}, [ny], [ny, sg])[3] == "Times Square SG"
+    assert run(None, [sg])[3] == "Times Square SG"  # OpenStreetMap is down: the answer for "place, city" is still used
 
 
 def _frame(data, first):
