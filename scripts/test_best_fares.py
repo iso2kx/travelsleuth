@@ -212,9 +212,29 @@ def test_watch_rules():
     assert [x["price"] for x in lines] == [300.0, 280.0], lines
 
 
+def test_return_flex_kiwi_nights():
+    """Return flex scan asks Kiwi for one fewer night because its nights_in_dst window includes
+    the arrival day (7 requested returned 8-night pairs)."""
+    import best_fares as bf
+    import kiwi
+    calls = {}
+    orig = kiwi.kiwi_flights
+
+    def fake(dep, arr, date, ret=None, **kw):
+        calls.update(kw)
+        return [{"date": "2027-03-09", "ret_date": "2027-03-16", "price": 100.0}]
+
+    kiwi.kiwi_flights = fake
+    try:
+        cal = bf.cheapest_days("JFK", "LHR", "2027-03-10", "2027-03-17", flex=1, currency="USD")
+    finally:
+        kiwi.kiwi_flights = orig
+    assert calls.get("nights") == 6 and cal and cal[0][1] == "2027-03-16", (calls, cal)
+
+
 def main():
     for t in (test_kiwi_and_return_pointer, test_merge, test_filters, test_round_trip_keys, test_sellers, test_google_fault_still_answers,
-              test_flight_key, test_watch_rules, test_airline_names):
+              test_flight_key, test_watch_rules, test_airline_names, test_return_flex_kiwi_nights):
         t()
         print("ok", t.__name__)
     print("ALL TESTS PASSED")

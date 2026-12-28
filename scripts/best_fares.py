@@ -330,8 +330,10 @@ def cheapest_days(dep, arr, date, ret=None, *, flex=3, currency=None, adults=1, 
     out = {}
 
     def kiwi_days():
+        # Kiwi's nights_in_dst window is inclusive of the arrival day: asking for 7 returns 8-day
+        # pairs, so pass one less to keep the requested trip length.
         rows = kiwi_flights(dep, arr, date, None, currency=currency, adults=adults, children=children, cabin=cabin,
-                            flex=min(flex, 10), nights=nights)
+                            flex=min(flex, 10), nights=max(0, nights - 1) if nights is not None else None)
         res = []
         for r in rows:
             if ret and r["ret_date"] and (_d.fromisoformat(r["ret_date"]) - _d.fromisoformat(r["date"])).days != nights:
