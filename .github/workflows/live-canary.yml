@@ -21,13 +21,13 @@ jobs:
         run: |
           cd scripts
           D=$(python -c "from datetime import date, timedelta; print((date.today()+timedelta(days=90)).isoformat())")
-          python best_fares.py JFK LHR "$D" --no-wego --no-cache --json > /tmp/flights.json
+          python best_fares.py JFK LHR "$D" --no-wego --no-cache --json > /tmp/flights.json || true
           python - <<'PY'
           import json
           d = json.load(open("/tmp/flights.json"))
           src = d.get("sources", {}).get("google", {})
-          assert src.get("ok"), f"google source failed: {src}"
-          print("google rows:", src.get("rows"), "note:", src.get("note"))
+          print("google:", src or d)
+          assert src.get("ok") and src.get("rows"), "no flights from Google (site change or block)"
           PY
       - name: Live hotel search (Wego, Skiplagged and Trivago)
         if: ${{ !cancelled() }}
