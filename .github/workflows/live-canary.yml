@@ -21,7 +21,8 @@ jobs:
         run: |
           cd scripts
           D=$(python -c "from datetime import date, timedelta; print((date.today()+timedelta(days=90)).isoformat())")
-          python best_fares.py JFK LHR "$D" --no-wego --no-cache --json > /tmp/flights.json || true
+          # The flight search needs a browser window, and this machine has no display
+          xvfb-run -a python best_fares.py JFK LHR "$D" --no-wego --no-cache --json > /tmp/flights.json || true
           python - <<'PY'
           import json
           d = json.load(open("/tmp/flights.json"))
