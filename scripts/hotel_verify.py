@@ -227,6 +227,42 @@ def _ev(cdp, expr, await_promise=False):
         return None
 
 
+_CHALLENGE = re.compile(r"verif(?:y|ication)|captcha|robot|unusual traffic|access denied|just a moment|security check", re.I)
+_NO_RESULTS = re.compile(r"\b(?:0|no)\s+(?:exact\s+|available\s+)?(?:properties|hotels|results|matches|stays)\b"
+                         r"|could(?:n['\u2019]t| not) find any", re.I)
+
+
+def _page(cdp):
+    """(host, title, text) of the page that the tab shows; empty strings when it cannot be read."""
+    v = _ev(cdp, "JSON.stringify([location.hostname,document.title,(document.body||{}).innerText||''])")
+    try:
+        host, title, text = json.loads(v)
+        return str(host), str(title), str(text)
+    except (TypeError, ValueError):
+        return "", "", ""
+
+
+def _blocked(cdp):
+    """A message when the site shows its human check in place of the page, else None. The tool never
+    answers such a check."""
+    host, title, text = _page(cdp)
+    if host.startswith("verify.") or _CHALLENGE.search(title) or (len(text) < 1500 and _CHALLENGE.search(text)):
+        return (f"{host or 'the site'} asks for a human check, which this tool does not answer. "
+                "Open the site in your own browser, or try again later")
+    return None
+
+
+def _empty_reason(cdp, cards):
+    """Why a loaded results page gave no hotels: an error message, or None when the site itself says
+    that it has none. `cards`: how many hotels the page did list."""
+    why = _blocked(cdp)
+    if why or (not cards and _NO_RESULTS.search(_page(cdp)[2])):
+        return why
+    if cards:
+        return f"the page lists {cards} hotels, but none with a price that the tool can read"
+    return "the page shows no hotels and does not say that there are none (a block, a slow page or a site change)"
+
+
 def _wait_for(fn, timeout, interval=0.3):
     """Call fn() now, then every `interval` s until it returns truthy or `timeout` s pass. Returns the last value."""
     end = time.time() + timeout
@@ -361,10 +397,11 @@ AGODA_SCRAPE = r"""
 """
 
 
-def _booking_url(city, checkin, checkout, currency, adults, rooms, children, nflt):
+def _booking_url(city, checkin, checkout, currency, adults, rooms, children, nflt, children_ages=()):
     return (f"https://www.booking.com/searchresults.html?ss={urllib.parse.quote(city)}"
             f"&checkin={checkin}&checkout={checkout}&group_adults={adults}&no_rooms={rooms}"
-            f"&group_children={children}&selected_currency={currency}&order=price{nflt}")
+            f"&group_children={children}{''.join(f'&age={x}' for x in children_ages)}"
+            f"&selected_currency={currency}&order=price{nflt}")
 
 
 _AGODA_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -441,7 +478,7 @@ def _agoda_headers():
 
 
 def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, children,
-                        port, city_id, nights, cdp=None, fresh=False):
+                        port, city_id, nights, cdp=None, fresh=False, children_ages=()):
     """Query Agoda's own POST /graphql/search (operation `citySearch`) from inside a
     CDP tab, and parse the structured payload.
 
@@ -471,7 +508,7 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
         sc = csr["searchRequest"]["searchCriteria"]
         sc.update({"bookingDate": now, "checkInDate": ci_full,
                    "localCheckInDate": checkin, "los": nights, "rooms": rooms,
-                   "adults": adults, "children": children, "currency": currency})
+                   "adults": adults, "children": children, "childAges": list(children_ages), "currency": currency})
         ps = v["PricingSummaryRequest"]["pricing"]
         ps.update({"bookingDate": now, "checkIn": ci_full, "checkout": co_full,
                    "localCheckInDate": checkin, "localCheckoutDate": checkout,
@@ -491,7 +528,7 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
         # 1 room, a --rooms 2 search returned exactly the 1-room prices (Las Vegas, 18 Dec 2026)
         pocc = ps.get("occupancy")
         if isinstance(pocc, dict):
-            pocc.update({"adults": adults, "children": children, "rooms": rooms})
+            pocc.update({"adults": adults, "children": children, "childAges": list(children_ages), "rooms": rooms})
     except (KeyError, TypeError) as e:
         return [], f"GraphQL template shape changed, cannot re-template: {e}"
 
@@ -1115,7 +1152,7 @@ def _tripcom_rows(hotels, nights, currency):
             "prepay": any(re.search(r"pay at (hotel|property)", t, re.I) for t in tags),
             "newbadge": False,
             "href": (f"https://www.trip.com/hotels/detail/?hotelId={hid}"
-                     f"&checkIn={{ci}}&checkOut={{co}}&adult={{ad}}&crn={{rm}}&curr={currency}"),
+                     f"&checkIn={{ci}}&checkOut={{co}}&adult={{ad}}&crn={{rm}}{{kids}}&curr={currency}"),
             "_lat": float(wgs["latitude"]) if wgs.get("latitude") else None,
             "_lon": float(wgs["longitude"]) if wgs.get("longitude") else None,
             "_position": pos.get("positionDesc"),
@@ -1134,7 +1171,8 @@ def _tripcom_rows(hotels, nights, currency):
 
 
 def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, nights,
-                    port, private_only=False, min_score=None, max_pages=8, max_km=None, fresh=False):
+                    port, private_only=False, min_score=None, max_pages=8, max_km=None, fresh=False,
+                    children_ages=()):
     """Drive trip.com list page in the CDP tab; returns (rows, err, url). Never raises."""
     sess = None
     url = ""
@@ -1147,10 +1185,11 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
         _wait_origin_ready(cdp, "trip.com", 7)          # was a blind sleep(7)
         cid, centre = _tripcom_city_id(city, cdp)
         if not cid:
-            return [], f"could not resolve Trip.com city id for {city!r}", ""
+            return [], _blocked(cdp) or f"could not resolve Trip.com city id for {city!r}", ""
+        kids = f"&children={children}" + (f"&ages={','.join(map(str, children_ages))}" if children_ages else "")
         lf = _tripcom_list_filters(private_only, min_score, max_km=max_km)
         url = (f"https://www.trip.com/hotels/list?city={cid}&checkin={checkin}&checkout={checkout}"
-               f"&adult={adults}&crn={rooms}&children={children}&curr={currency}&locale={_locale()}"
+               f"&adult={adults}&crn={rooms}{kids}&curr={currency}&locale={_locale()}"
                f"&listFilters={lf}")
         cdp("Page.navigate", {"url": url})
         # wait for the SSR payload
@@ -1168,7 +1207,7 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
                 break
             time.sleep(0.4)             # check at once, then poll (was: sleep 3 s before every check)
         if ssr is None:
-            return [], "Trip.com list page never rendered __NEXT_DATA__ (bot wall or layout change)", url
+            return [], _blocked(cdp) or "Trip.com list page never rendered __NEXT_DATA__ (layout change?)", url
         # The first card can be in a neighbouring city (New York city=633 returned a Newark hotel
         # first), so reject only when none of the returned hotels belongs to the requested city.
         city_ids = {str(((((h or {}).get("hotelInfo") or {}).get("positionInfo") or {}).get("cityId")))
@@ -1230,18 +1269,22 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
             lo = sorted(r["_lon"] for r in rows if r.get("_lon"))
             centre = (la[len(la) // 2], lo[len(lo) // 2]) if la and lo else None
         for row in rows:
-            row["href"] = row["href"].format(ci=checkin, co=checkout, ad=adults, rm=rooms)
+            row["href"] = row["href"].format(ci=checkin, co=checkout, ad=adults, rm=rooms, kids=kids if children else "")
             if centre and row.get("_lat") is not None:
                 d = _haversine_km(centre[0], centre[1], row["_lat"], row["_lon"])
                 if d is not None:
                     row["dist"] = f"{d:.1f} km from centre"
         rows = _normalise(rows, "tripcom", city, nights, currency)
+        err = None
+        if not rows and (hotels or ssr.get("c") != 0):      # c = Trip.com's own hotel count: 0 is a real "none"
+            err = _blocked(cdp) or (f"Trip.com listed {len(hotels)} hotels, but none with a price that the tool can read"
+                                    if hotels else "Trip.com sent no hotels, and did not say that it has none")
         _dbg(f"tripcom: {len(hotels)} raw hotels over {pages} pages, total listed {ssr.get('c')}")
         try:
             cdp("Page.navigate", {"url": _REUSE_URL_TAG})
         except Exception:
             pass
-        return rows, None, url
+        return rows, err, url
     except Exception as e:
         return [], f"{type(e).__name__}: {e}", url
     finally:
@@ -1297,12 +1340,13 @@ def _agoda_city_ids(city, port, cdp=None, fresh=False):
     return ids, sure
 
 
-def _agoda_url(city, checkin, checkout, currency, adults, rooms, children, nflt, city_id=None):
+def _agoda_url(city, checkin, checkout, currency, adults, rooms, children, nflt, city_id=None, children_ages=()):
     # Agoda ignores Booking's nflt tokens; private-only is applied post-hoc by the
     # shared _room_type() classifier so the filter still holds across merchants.
     los = check_dates(checkin, checkout, hotel=True)
     base = (f"https://www.agoda.com/search?checkIn={checkin}&los={los}"
             f"&adults={adults}&rooms={rooms}&children={children}"
+            f"{'&childages=' + ','.join(map(str, children_ages)) if children_ages else ''}"
             f"&currency={currency}&sort=Recommended")
     # numeric city id is MANDATORY — free text redirects to the homepage
     return base + (f"&city={city_id}" if city_id else f"&text={urllib.parse.quote(city)}")
@@ -1567,13 +1611,14 @@ def _lockout(window, arrive):
     return "LOCKOUT" if t > end else "OK"
 
 
-def _dated_url(h, res, adults, rooms, children):
+def _dated_url(h, res, adults, rooms, children, children_ages=()):
     """Booking property links carry no dates (scraper strips the query); add them back."""
     u = h.get("url") or ""
     if h.get("merchant") == "booking" and u and "?" not in u:
         u += "?" + urllib.parse.urlencode({
             "checkin": res["checkin"], "checkout": res["checkout"], "group_adults": adults,
-            "no_rooms": rooms, "group_children": children, "selected_currency": res["currency"]})
+            "no_rooms": rooms, "group_children": children, "age": list(children_ages),
+            "selected_currency": res["currency"]}, doseq=True)
     return u
 
 
@@ -1720,15 +1765,15 @@ def _normalise(raw, merchant, city, nights, currency=None):
 
 def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
                      children, nflt, nights, port, keep_tab, private_only=False, min_score=None,
-                     max_km=None, fresh=False):
+                     max_km=None, fresh=False, children_ages=()):
     """Drive one merchant in the CDP browser and return parsed rows (never raises)."""
     spec = MERCHANTS[merchant]
-    kw = {}
+    kw = {"children_ages": children_ages}
     gerr = None
     if merchant == "tripcom":
         return _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children,
                                nights, port, private_only=private_only, min_score=min_score,
-                               max_km=max_km, fresh=fresh)
+                               max_km=max_km, fresh=fresh, children_ages=children_ages)
     if merchant == "agoda":
         # one agoda.com tab for both the city-id lookup and the GraphQL call (was two tabs, each
         # with its own blind 9 s home-page wait)
@@ -1749,7 +1794,8 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
                 # rate, availability counts) and ~3x the inventory of the rendered page.
                 # Falls back to DOM scraping if the endpoint or the template drifts.
                 graw, gerr = _agoda_graphql_rows(city, checkin, checkout, currency, adults,
-                                                 rooms, children, port, cid, nights, cdp=a_cdp)
+                                                 rooms, children, port, cid, nights, cdp=a_cdp,
+                                                 children_ages=children_ages)
                 if wrong and not graw:
                     break               # keep the refusal: the page fallback cannot check the city
                 gr = _normalise(graw or [], merchant, city, nights, currency)
@@ -1831,6 +1877,8 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
         r = cdp("Runtime.evaluate", {"expression": spec["scrape"], "returnByValue": True})
         raw = json.loads(r.get("result", {}).get("result", {}).get("value") or "[]")
         rows = _normalise(raw, merchant, city, nights, currency)
+        if not rows:
+            err = _empty_reason(cdp, len(raw))
         if merchant == "agoda" and rows:        # the page shows no city or position: only a sure id passes
             err = _wrong_place(city, rows, sure)
             rows = [] if err else rows
@@ -1934,18 +1982,21 @@ def _group_offers(all_rows):
 # 5: same-name hotels farther than 400 m apart stay separate;
 # 6: generic tier words (standard/classic/basic) ignored by room_match;
 # 7: match_basis field and private/ensuite ignored by room_match;
-# 8: hotels outside the named city are refused).
-_RESULT_SCHEMA = 8
+# 8: hotels outside the named city are refused;
+# 9: children's ages sent to the sites; an empty page counts as a fault unless the site says "none").
+_RESULT_SCHEMA = 9
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,
-           adults=1, rooms=1, children=0, min_score=None, stars=None, amenities=None,
+           adults=1, rooms=1, children=0, children_ages=(), min_score=None, stars=None, amenities=None,
            nflt_extra=None, cache_ttl=3600, keep_tab=False, landmark=None, landmark_top=10,
            merchants=("booking",), max_km=None, arrive=None, arrive_top=10, free_cancel=False):
     import settings as _S
     currency = normalize_currency(_S.cur(currency))
     nights = check_dates(checkin, checkout, hotel=True)
     check_party(adults, children, rooms)
+    from hotels import ages_for
+    children_ages = tuple(ages_for(children, children_ages))
     if min_score is not None and not 0 <= float(min_score) <= 10:
         raise InputError(f"min_score must be between 0 and 10, got {min_score!r}")
     if stars and any(int(s) < 1 or int(s) > 5 for s in stars):
@@ -1961,7 +2012,7 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
         raise ValueError(f"no valid merchants; choose from {sorted(MERCHANTS)} or 'all'")
 
     key = ("hotel_verify", _RESULT_SCHEMA, city, checkin, checkout, currency, private_only, adults,
-           rooms, children, min_score, tuple(stars or ()), tuple(amenities or ()), nflt_extra,
+           rooms, children, children_ages, min_score, tuple(stars or ()), tuple(amenities or ()), nflt_extra,
            landmark, landmark_top, merchants, max_km, arrive, arrive_top, free_cancel)
     hit = cache_get(key, ttl=cache_ttl)
     if hit is not None:
@@ -1986,7 +2037,7 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
         return _scrape_merchant(m, city, checkin, checkout, currency, adults,
                                 rooms, children, nflt, nights, port, keep_tab,
                                 private_only=private_only, min_score=min_score,
-                                max_km=max_km, fresh=par)
+                                max_km=max_km, fresh=par, children_ages=children_ages)
     if par:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=len(merchants)) as ex:
@@ -2073,7 +2124,11 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
 
     result = {"city": city, "checkin": checkin, "checkout": checkout,
               "nights": nights, "currency": currency, "count": len(rows), "hotels": rows,
+              "party": {"adults": adults, "children": children, "children_ages": list(children_ages), "rooms": rooms},
               "merchants": list(merchants), "per_merchant": per_merchant}
+    if children_ages and "tripcom" in merchants:
+        result["party_note"] = ("Trip.com: it is not verified that this search applies the children's ages; "
+                                "check the party on its page before you book")
     if errors:
         result["merchant_errors"] = errors
     if landmark:
@@ -2095,14 +2150,16 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
 
 
 def cleanup_tabs(port=None):
-    """Close any leftover scratch tabs from CDP scraping (Booking search pages,
-    Google Hotels entity pages, and our tagged blank). Returns count closed."""
+    """Close leftover scratch tabs of this tool. Returns count closed. In a browser that the tool did not
+    start, only its own tagged blank tabs count: a Booking or Google tab there can be the user's."""
     try:
         port = _port(port)
         targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=5))
     except Exception:
         return 0
-    pats = ("booking.com/searchresults", "google.com/travel/hotels/entity", "#ftp-hotel-verify")
+    import browser
+    pats = ("#ftp-hotel-verify",) + (("booking.com/searchresults", "google.com/travel/hotels/entity")
+                                     if browser.is_ours(port) else ())
     n = 0
     for t in targets:
         if t.get("type") == "page" and any(p in t.get("url", "") for p in pats):
@@ -2156,8 +2213,9 @@ def main(argv):
     ap.add_argument("--currency", default=None, help="default: your settings.py currency")
     ap.add_argument("--private", action="store_true", help="private/entire-place rooms only")
     ap.add_argument("--adults", type=int, default=None)
-    ap.add_argument("--rooms", type=int, default=1)
-    ap.add_argument("--children", type=int, default=0)
+    ap.add_argument("--rooms", type=int, default=None)
+    ap.add_argument("--children", type=int, default=None)
+    ap.add_argument("--ages", default=None, help="children's ages, comma-separated (default: your settings)")
     ap.add_argument("--min-score", type=float, default=None,
                     help="minimum guest review score (7, 8, or 9)")
     ap.add_argument("--stars", default=None,
@@ -2225,15 +2283,18 @@ def main(argv):
     if a.top < 1:
         ap.error(f"--top must be 1 or more, got {a.top!r}")
     amenities = [x for x in a.amenities.split(",")] if a.amenities else None
+    ages = _S._coerce("children_ages", a.ages) if a.ages else _S.get("children_ages") or []
     res = verify(a.city, a.checkin, a.checkout, a.currency, a.private, a.port,
-                 adults=a.adults, rooms=a.rooms, children=a.children,
+                 adults=a.adults, rooms=a.rooms, children=a.children, children_ages=ages,
                  min_score=a.min_score, stars=stars, amenities=amenities,
                  nflt_extra=a.nflt, cache_ttl=0 if a.no_cache else 3600,
                  landmark=a.landmark, landmark_top=a.landmark_top,
                  merchants=merch, max_km=a.max_km, arrive=a.arrive, arrive_top=a.arrive_top,
                  free_cancel=a.free_cancel)
+    failed = res.get("merchant_errors") or {}
+    code = 0 if res["count"] else (2 if failed else 1)
     if a.json:
-        print(json.dumps(res, ensure_ascii=False)); return 0
+        print(json.dumps(res, ensure_ascii=False)); return code
     filt = []
     if a.private: filt.append("private-only")
     if a.min_score: filt.append(f"score≥{a.min_score}")
@@ -2241,7 +2302,7 @@ def main(argv):
     if a.free_cancel: filt.append("free cancellation")
     if amenities: filt.append("+".join(amenities) + (" (Booking only)" if len(merch) > 1 else ""))
     fstr = f"  [filters: {', '.join(filt)}]" if filt else ""
-    src = " + ".join(m.capitalize() for m in res.get("merchants", ["booking"]))
+    src = " + ".join(m.capitalize() for m in res.get("merchants", ["booking"]) if m not in failed) or "no site answered"
     print(f"=== {res['city']}  {res['checkin']} -> {res['checkout']}  "
           f"({res['nights']} nights, {res['currency']}) — LIVE {src}, dated+verified ==={fstr}")
     pm = res.get("per_merchant", {})
@@ -2260,7 +2321,10 @@ def main(argv):
         if lc:
             import geo
             print(f"   map data {geo.CREDIT}")
-    print(f"{res['count']} available properties\n")
+    if res.get("party_note"):
+        print(f"⚠️ {res['party_note']}")
+    print(f"{res['count']} available properties"
+          + ("" if res["count"] or not failed else ": a site failed, so this does not mean that there are none") + "\n")
     for h in res["hotels"][:a.top]:
         tag = {"dorm": "DORM", "private": "PRIV", "?": "?   "}[h["room_type"]]
         sc = f"{h['score']:.1f}" if h["score"] else "-"
@@ -2304,7 +2368,7 @@ def main(argv):
             print(f"           {h['bed_config'] or h['room_type']:<22} {' · '.join(flags)}")
         if len(h.get("offers", [])) > 1 and h.get("room_name"):
             print(f"           room: {h['room_name'][:70]}")
-        print(f"           book: {_dated_url(h, res, a.adults, a.rooms, a.children)}")
+        print(f"           book: {_dated_url(h, res, a.adults, a.rooms, a.children, ages[:a.children])}")
         print(f"           map:  {_map_url(h, res['city'])}")
         # show every merchant's price for this property when more than one sells it
         if len(h.get("offers", [])) > 1:
@@ -2326,7 +2390,7 @@ def main(argv):
     if a.landmark:
         legend += " · 🎯=walking dist/time to landmark"
     print(legend)
-    return 0
+    return code
 
 
 if __name__ == "__main__":

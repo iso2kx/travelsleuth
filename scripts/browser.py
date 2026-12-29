@@ -299,9 +299,25 @@ def _free_port():
     return p
 
 
+def _profile():
+    """The tool's own browser profile. In the user's cache folder, not in a shared temp folder: another
+    user of the computer could make that folder first and put the port of a fake browser in it."""
+    from settings import user_path
+    return user_path("cache", "browser")
+
+
+def is_ours(port):
+    """Whether the browser on `port` is one that this tool started, not one that the user opened."""
+    try:
+        with open(os.path.join(_profile(), "travelsleuth-port")) as f:
+            return int(f.readline().strip()) == int(port)
+    except (OSError, ValueError):
+        return False
+
+
 def _launch(exe):
-    prof = os.path.join(tempfile.gettempdir(), "travelsleuth-browser")
-    os.makedirs(prof, exist_ok=True)
+    prof = _profile()
+    os.makedirs(prof, mode=0o700, exist_ok=True)
     # Reuse a browser still running from a previous run: a second launch on the same profile hands off
     # to it and ignores our port. We save the port ourselves, because Chrome 159 writes its own
     # DevToolsActivePort file only when it chooses the port (seen on 28 Dec 2026).
@@ -582,22 +598,22 @@ def _selftest():
     finally:
         del os.environ["FTP_CDP_URL"]
     # a second run must find the browser of the first run, not start it again (Chrome then ignores the new port)
-    global _version
-    real, started, up = (_version, subprocess.Popen, tempfile.gettempdir), [], set()
+    global _version, _profile
+    real, started, up = (_version, subprocess.Popen, _profile), [], set()
     with tempfile.TemporaryDirectory() as tmp:
         try:
             def popen(args, **kw):
                 started.append(args)
                 up.add("http://127.0.0.1:" + args[1].split("=")[1])
             _version = lambda base, timeout=3: {"Browser": "x"} if base in up else None  # noqa: E731
-            subprocess.Popen, tempfile.gettempdir = popen, lambda: tmp
+            subprocess.Popen, _profile = popen, lambda: tmp
             os.environ.setdefault("DISPLAY", ":0")
             first = _launch("chrome")
             assert first[0] and _launch("chrome") == first and len(started) == 1, (first, len(started))
             up.clear()  # the browser was closed: start a new one
             assert _launch("chrome")[0] in up and len(started) == 2
         finally:
-            _version, subprocess.Popen, tempfile.gettempdir = real
+            _version, subprocess.Popen, _profile = real
     print("ALL TESTS PASSED")
 
 

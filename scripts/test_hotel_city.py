@@ -100,7 +100,7 @@ def _site(osm=OSM, moved=None, once=False):
     `once`: Agoda's second answer is empty."""
     asked = []
 
-    def rows(city, ci, co, cur, ad, rm, ch, port, city_id, nights, cdp=None, fresh=False):
+    def rows(city, ci, co, cur, ad, rm, ch, port, city_id, nights, cdp=None, fresh=False, children_ages=()):
         asked.append(city_id)
         if once and len(asked) > 1:
             return [], "empty GraphQL response"

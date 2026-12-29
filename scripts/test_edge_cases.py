@@ -545,6 +545,123 @@ def test_verify_filters_every_site():
     raises(_common.InputError, V._build_nflt, amenities=["wfi"])
 
 
+def _scrape_page(site, title="", text="", cards=(), host=None):
+    """_scrape_merchant's (rows, error) when the site's results page shows this."""
+    import browser_session
+    import hotel_verify as V
+    host = host or f"www.{site}.com"
+
+    def cdp(method, params=None):
+        js = (params or {}).get("expression", "")
+        value = (json.dumps(list(cards)) if js == V.MERCHANTS[site]["scrape"] else
+                 json.dumps([host, title, text]) if "document.title" in js else
+                 json.dumps({"n": len(cards), "h": "/s", "d": host, "y": 1}) if "location.pathname" in js else 0)
+        return {"result": {"result": {"value": value}}}
+
+    class Session:
+        def __init__(self, *a, **k):
+            self.cdp = cdp
+
+        def navigate(self, url):
+            pass
+        on_new_document = navigate
+
+        def close(self, **k):
+            pass
+    spec = {**V.MERCHANTS[site], "max_wait": 0, "settle": 0, "scrolls": ()}
+    with patched(browser_session, BrowserSession=Session), patched(V, MERCHANTS={site: spec}, _wait_for=lambda f, *a, **k: f(),
+                                                                   _wait_origin_ready=lambda *a: None, _tripcom_city_id=lambda *a: (None, None)):
+        rows, err, _ = V._scrape_merchant(site, "Lisbon", IN, OUT, "EUR", 2, 1, 0, "", 3, 1, False)
+    return rows, err
+
+
+def test_blocked_site_is_not_an_empty_city():
+    card = {"name": "Hotel A", "price": "€ 300", "score": "8.1", "href": "https://www.booking.com/hotel/a"}
+    rows, err = _scrape_page("booking", cards=[card])
+    assert [r["total"] for r in rows] == [300] and err is None, (rows, err)
+    assert _scrape_page("booking", text="Lisbon: 0 properties found") == ([], None)  # the site says so itself
+    for page, want in (({"title": "Just a moment..."}, "human check"),
+                       ({"text": "Verify you are human"}, "human check"),
+                       ({"text": ""}, "does not say that there are none"),
+                       ({"text": "Lisbon: 310 properties found"}, "does not say that there are none"),
+                       ({"text": "Lisbon", "cards": [{**card, "price": ""}]}, "1 hotels, but none with a price")):
+        rows, err = _scrape_page("booking", **page)
+        assert rows == [] and want in (err or ""), (page, err)
+
+
+def test_tripcom_puzzle_page_is_named():
+    rows, err = _scrape_page("tripcom", host="verify.trip.com", title="Trip.com-Verification")
+    assert rows == [] and "human check" in err and "city id" not in err, err
+    rows, err = _scrape_page("tripcom", title="Hotels", text="x" * 2000)
+    assert "could not resolve Trip.com city id" in err, err
+
+
+def test_verify_exit_code_and_party():
+    """2 = a site failed and nothing was found, 1 = really nothing, 0 = found. The saved party is used."""
+    import hotel_verify as V
+    import settings as S
+    seen = {}
+
+    class Resp:
+        def read(self):
+            return b'{"Browser": "Chrome"}'
+
+    def run(err, prices, *args):
+        def scrape(m, city, ci, co, cur, adults, rooms, children, *a, **k):
+            seen.update(adults=adults, rooms=rooms, children=children, ages=k["children_ages"])
+            return V._normalise([{"name": "A", "price": p} for p in prices], m, "Lisbon", 3, "EUR"), err, ""
+        with patched(V, _scrape_merchant=scrape, _port=lambda p: 1), \
+                patched(V.urllib.request, urlopen=lambda *a, **k: Resp()):
+            return run_main(V.main, ["Lisbon", IN, OUT, "--currency", "EUR", "--no-cache", *args])
+    for args in ((), ("--json",)):
+        assert run("blocked", [], *args)[0] == 2 and run(None, [], *args)[0] == 1 and run(None, ["90"], *args)[0] == 0
+    out = run("blocked", [])[1]
+    assert "no site answered" in out and "does not mean that there are none" in out, out
+    saved = {**S.load(quiet=True), "adults": 3, "rooms": 2, "children": 2, "children_ages": [5, 9]}
+    with patched(S, load=lambda *a, **k: saved):
+        run(None, ["90"])
+        assert seen == {"adults": 3, "rooms": 2, "children": 2, "ages": (5, 9)}, seen
+        assert "not verified" in run(None, ["90"], "--merchants", "booking,tripcom")[1]
+        run(None, ["90"], "--children", "1", "--ages", "7", "--rooms", "1")
+        assert seen["ages"] == (7,) and seen["rooms"] == 1, seen
+    raises(_common.InputError, V.verify, "Lisbon", IN, OUT, "EUR", children=1)  # no age: no guess
+
+
+def test_child_ages_reach_the_sites():
+    import re
+    import hotel_verify as V
+    assert "&group_children=2&age=5&age=9&" in V._booking_url("Lisbon", IN, OUT, "EUR", 2, 1, 2, "", children_ages=(5, 9))
+    assert "&childages=5,9&" in V._agoda_url("Lisbon", IN, OUT, "EUR", 2, 1, 2, "", city_id=1, children_ages=(5, 9))
+    sent = []
+    V._agoda_graphql_rows("Lisbon", IN, OUT, "EUR", 2, 1, 2, 1, 1, 3, children_ages=(5, 9),
+                          cdp=lambda m, p=None: sent.append(p["expression"]) or {})
+    body = json.loads(json.loads(re.search(r"body:(\".*\")\}\);if", sent[0]).group(1)))["variables"]
+    assert body["CitySearchRequest"]["searchRequest"]["searchCriteria"]["childAges"] == [5, 9]
+    assert body["PricingSummaryRequest"]["pricing"]["occupancy"]["childAges"] == [5, 9]
+    link = V._dated_url({"merchant": "booking", "url": "https://b/h"}, {"checkin": IN, "checkout": OUT, "currency": "EUR"}, 2, 1, 2, (5, 9))
+    assert "age=5&age=9" in link, link
+
+
+def test_cleanup_leaves_the_users_own_tabs():
+    import browser as B
+    import hotel_verify as V
+    tabs = [{"id": i, "type": "page", "url": u} for i, u in enumerate((
+        "https://www.booking.com/searchresults.html?ss=Rome", "about:blank#ftp-hotel-verify", "https://example.com"))]
+
+    def closed(ours):
+        shut = []
+
+        def urlopen(url, timeout=0):
+            url = getattr(url, "full_url", url)
+            if "/close/" in url:
+                shut.append(int(url.rsplit("/", 1)[1]))
+            return io.BytesIO(json.dumps(tabs).encode())
+        with patched(V, _port=lambda p: 1), patched(B, is_ours=lambda p: ours), patched(V.urllib.request, urlopen=urlopen):
+            V.cleanup_tabs(1)
+        return shut
+    assert closed(False) == [1] and closed(True) == [0, 1], (closed(False), closed(True))
+
+
 def test_checkin_window():
     import hotel_verify as V
     for window, land, want in (("Until 22:00", "23:30", "LOCKOUT"), ("Until 22:00", "18:00", "OK"), ("From 00:00 to 24:00", "02:00", "OK"),
@@ -1710,7 +1827,7 @@ def test_only_our_own_browser_window_is_hidden():
     hid, up = [], {"Browser": "x"}
     proc = type("Proc", (), {"pid": 77, "terminate": lambda self: None})()
     with tempfile.TemporaryDirectory() as tmp, patched(B, _hide_icon=lambda pid, wait=0: hid.append(pid), _version=lambda *a, **k: up), \
-            patched(B.subprocess, Popen=lambda *a, **k: proc), patched(B.tempfile, gettempdir=lambda: tmp), \
+            patched(B.subprocess, Popen=lambda *a, **k: proc), patched(B, _profile=lambda: tmp), \
             patched(B.sys, platform="win32"):
         assert B._launch("chrome")[0] and hid == [77], hid
         assert B._launch("chrome")[0] and hid == [77], hid  # found again: hidden already

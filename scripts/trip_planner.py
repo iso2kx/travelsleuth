@@ -96,7 +96,8 @@ def plan(home, stops, currency=None, max_hours=None, cache_ttl=3600, verify_hote
             if verify_hotels:
                 import hotel_verify as HV
                 ver = HV.verify(city, ci, co, currency=currency, adults=party.get("adults") or 1,
-                                rooms=rooms, children=party.get("children") or 0, port=port,
+                                rooms=rooms, children=party.get("children") or 0,
+                                children_ages=child_ages[:party.get("children") or 0], port=port,
                                 cache_ttl=cache_ttl)
                 rows = ver.get("hotels") or []
                 lowest = min((HV._payable(r) for r in rows), default=None)

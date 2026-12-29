@@ -719,7 +719,9 @@ def main(argv):
         if cities_raw or has_flex:
             raise InputError("--verify works for one city; leave out --flex and --cities")
         import hotel_verify as HV
-        res = HV.verify(location, checkin, checkout, currency=currency, adults=adults, children=children)
+        res = HV.verify(location, checkin, checkout, currency=currency, adults=adults, children=children,
+                        children_ages=ages)
+        failed = res.get("merchant_errors") or {}
         hotels = res.get("hotels") or []
         rows = [{"name": h["name"], "total": h["total"], "per_night": h["per_night"],
                  "merchant": h.get("merchant"), "score": h.get("score"),
@@ -728,21 +730,24 @@ def main(argv):
         payload = {"mode": "verify", "location": location, "checkin": checkin, "checkout": checkout,
                    "currency": currency, "adults_requested": int(adults), "adults_applied": True,
                    "children_requested": children, "children_ages": ages, "children_applied": True,
-                   "merchants": res.get("merchants"), "hotels": rows}
+                   "merchants": res.get("merchants"), "merchant_errors": failed, "hotels": rows}
+        code = 0 if rows else (2 if failed else 1)
         if has_save:
             print(f"[snapshot] {save_snapshot(payload, save_path)}", file=note)
         if as_json:
             import json
             print(json.dumps(payload, ensure_ascii=False))
-            return 0
+            return code
         print(f"=== {location}  {checkin} -> {checkout}  ({currency}, live room check, "
               f"{adults} adult(s)) ===")
+        for m, e in failed.items():
+            print(f"  ⚠️ {m} FAILED: {e}")
         for h in rows:
             print(f"  {currency} {h['total']:<7.0f} ({h['per_night']:>5.0f}/nt) | {h['merchant']:<10} | "
                   f"{h['name'][:44]} | {h['room_type']}")
             if show_links and h["url"]:
                 print(f"        {h['url']}")
-        return 0
+        return code
 
     common = dict(adults=adults, limit=limit, currency=currency, children_ages=ages,
                   cache_ttl=cache_ttl, merchants=show_merchants, max_workers=workers)

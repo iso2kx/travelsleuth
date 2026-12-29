@@ -253,10 +253,10 @@ def cur(currency=None):
 
 
 def fill_party(a):
-    """Fill an argparse namespace's adults / children / cabin that were left as None from the settings,
+    """Fill an argparse namespace's adults / children / rooms / cabin that were left as None from the settings,
     so every script prices the same party as best_fares.py, and check them. Returns the namespace."""
     s = None
-    for key in ("adults", "children", "cabin"):
+    for key in ("adults", "children", "rooms", "cabin"):
         if hasattr(a, key) and getattr(a, key) is None:
             s = s or load()
             setattr(a, key, s.get(key, DEFAULTS[key]))
