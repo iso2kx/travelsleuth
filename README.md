@@ -595,8 +595,8 @@ Script self-tests: `gf_browser.py --selftest`, `browser.py --selftest`, `hotel_c
 `doctor.py --selftest`.
 
 GitHub Actions runs these on Linux and Windows with Python 3.10 and 3.13. A separate weekly workflow
-(`live-canary.yml`, also runnable on demand) does one gentle live flight and hotel search to flag
-site markup drift.
+(`live-canary.yml`, also runnable on demand) does one gentle live hotel search to flag site
+markup drift. It does not check flights, because Google's page runs no search on GitHub's machines.
 
 ## Credits
 
