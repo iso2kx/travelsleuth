@@ -6,10 +6,10 @@ ffmpeg, browser availability for the browser tools, settings, and (with
 --online) basic network reachability. Does not start a browser or prompt for
 settings, and never books anything.
 
-    python3 scripts/doctor.py            # human-readable
-    python3 scripts/doctor.py --json     # machine-readable
-    python3 scripts/doctor.py --online   # also test HTTPS reachability
-    python3 scripts/doctor.py --selftest
+    python scripts/doctor.py            # human-readable
+    python scripts/doctor.py --json     # machine-readable
+    python scripts/doctor.py --online   # also test HTTPS reachability
+    python scripts/doctor.py --selftest
 
 Exit code 0 when no required check failed (warnings are fine), 2 otherwise.
 """

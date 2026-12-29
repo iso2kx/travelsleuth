@@ -6,8 +6,8 @@ Trip.com's own list API takes a FreeCheckedBaggage filter and returns "Checked b
 per fare. Plain POST via curl_cffi (Chrome TLS) - no token/cookie/signature needed (2026-11-12).
 Prices are for 1 adult in economy (the request and the book link do not take a party size).
 
-  python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --currency EUR [--top 25] [--nonstop] [--no-bag-filter] [--json]
-  python3 scripts/tripcom_flights.py selftest
+  python scripts/tripcom_flights.py LIS LHR 2027-04-17 --currency EUR [--top 25] [--nonstop] [--no-bag-filter] [--json]
+  python scripts/tripcom_flights.py selftest
 """
 import argparse, json, os, sys
 from datetime import datetime

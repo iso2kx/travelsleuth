@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="assets/hero.png" alt="travelsleuth — hotels and flights compared from one command" width="900">
+<img src="assets/hero.png" alt="travelsleuth: fares sold by the airline, hotel photos and reviews that an AI agent can read" width="900">
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](#quick-start)
 [![API key: not needed](https://img.shields.io/badge/API%20key-not%20needed-2ea44f)](#quick-start)
 [![tests](https://github.com/iso2kx/travelsleuth/actions/workflows/tests.yml/badge.svg)](https://github.com/iso2kx/travelsleuth/actions/workflows/tests.yml)
 
-**One hotel across Booking.com, Agoda and Trip.com. Flights sold by the airline.
-Photos and reviews an AI agent can read. No API key, no account.**
+**Flights sold by the airline. Hotel photos and reviews that an AI agent can read.
+Price alerts for what you booked. No API key, no account.**
 
 [Quick start](#quick-start) ·
 [How it works](#how-it-works) ·
@@ -35,31 +35,34 @@ You need Python 3.10 or later.
 ```bash
 git clone https://github.com/iso2kx/travelsleuth
 cd travelsleuth
-python3 -m venv .venv
+python3 -m venv .venv              # Windows: python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python3 scripts/doctor.py          # checks Python, packages, browser, ffmpeg, settings
+python scripts/doctor.py          # checks Python, packages, browser, ffmpeg, settings
 ```
+
+The commands on this page use `python`, which works on every system while the environment is active.
+Outside an environment, use `python3` on macOS and Linux.
 
 Run one hotel search and one flight search. The hotel search needs no browser. The flight search uses a browser if it finds one:
 
 ```bash
-# Six Lisbon hotels in one image, with prices, scores and Hotelist ratings
-python3 scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --min-review 8 --hotelist
+# Up to eight Lisbon hotels in one image, with prices, scores and Hotelist ratings
+python scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --min-review 8 --hotelist
 
 # Airline-direct fares from Google Flights and Wego, merged by flight number
-python3 scripts/best_fares.py JFK LHR 2027-03-10
+python scripts/best_fares.py JFK LHR 2027-03-10
 ```
 
 Every tool is also available through one command:
 
 ```bash
-python3 scripts/travelsleuth.py --help
-python3 scripts/travelsleuth.py flights JFK LHR 2027-03-10
-python3 scripts/travelsleuth.py hotel-verify "Lisbon, Portugal" 2027-04-14 2027-04-17
+python scripts/travelsleuth.py --help
+python scripts/travelsleuth.py flights JFK LHR 2027-03-10
+python scripts/travelsleuth.py hotel-verify "Lisbon, Portugal" 2027-04-14 2027-04-17
 ```
 
-Save your currency, country and usual party once: `python3 scripts/settings.py init`.
+Save your currency, country and usual party once: `python scripts/settings.py init`.
 
 <details>
 <summary><b>Install options: uv, Debian/Ubuntu, and <code>explore.py</code></b></summary>
@@ -71,6 +74,8 @@ With [uv](https://docs.astral.sh/uv/):
 ```bash
 uv venv .venv && uv pip install --python .venv -r requirements.txt
 ```
+
+Then activate `.venv` as shown above.
 
 If `python3 -m venv` fails on Debian or Ubuntu, install the `python3-venv` package or use uv.
 Do not upgrade `flights` past 0.9.0 (see [Known limits](#known-limits)).
@@ -99,12 +104,12 @@ machine and never books or cancels anything.
 
 | Workflow | Command | What you get |
 |---|---|---|
-| **One hotel, three sites** | `hotel_verify.py` | Live room prices from Booking.com, Agoda and Trip.com, matched by hotel, with fees you pay at the hotel. |
+| **Airline fares** | `best_fares.py` | Google Flights and Wego merged by flight number; agency fares hidden by default. |
 | **Photos for AI agents** | `hotel_compare.py` | One image with each hotel's photo, price and score, plus guest photos if you want them. |
 | **Deal-breakers** | `hotel_reviews.py` | Noise, smoke, dirt and 9 other problems counted in recent reviews, with quotes. |
+| **One hotel, three sites** | `hotel_verify.py` | Live room prices from Booking.com, Agoda and Trip.com with fees, for the hotels that more than one site lists. |
 | **Near a landmark** | `area_search.py` | Hotels near a station or street across Booking, Agoda, Wego and Trip.com. Google Hotels on request. |
 | **Price-drop watch** | `hotel_watch.py`, `fare_watch.py` | An alert when a booked hotel or tracked fare gets cheaper. |
-| **Airline fares** | `best_fares.py` | Google Flights and Wego merged by flight number; agency fares hidden by default. |
 | **Trip planning** | `trip_planner.py` | Flights and hotels added up for a trip with several stops. |
 
 ## Hotels
@@ -114,8 +119,12 @@ machine and never books or cancels anything.
 `hotel_verify.py` opens Booking.com, Agoda and Trip.com in a browser and reads live room prices for
 your dates. Each hotel gets one line, with other sites below it (`↳`).
 
+The sites often list different hotels for the same search, so many hotels show one price only.
+Trip.com can ask for a human check. The tool does not try to pass it: it says so, and shows the other
+two sites. If a site blocks the search and no site gives a hotel, the exit code is `2`.
+
 ```bash
-python3 scripts/hotel_verify.py "Lisbon, Portugal" 2027-04-14 2027-04-17 --adults 2 --private --min-score 8
+python scripts/hotel_verify.py "Lisbon, Portugal" 2027-04-14 2027-04-17 --adults 2 --private --min-score 8
 ```
 
 <img src="assets/hotel-sites.png" alt="hotel_verify.py output: Lisbon hotels with prices from Booking.com, Agoda and Trip.com" width="880">
@@ -136,6 +145,9 @@ USD 95 online for Circus Circus and USD 153 more at the hotel.
 `best_hotels.py`, which merges Wego, Skiplagged and Trivago. Prices from these three sources can
 leave out fees that you pay at the hotel.
 
+**Children.** Give their ages with `--ages 5,9`, or save them in the settings. Trip.com may not use
+the ages, and the output says so. Check its price on the booking page.
+
 > [!IMPORTANT]
 > `hotel_verify.py` needs a browser, and the booking sites' terms restrict automated access.
 > Read [Browser tools and terms](#browser-tools-and-terms) before you use it.
@@ -147,13 +159,18 @@ Add `--dealbreakers` for problems guests mention, `--hotelist` for cleanliness/n
 ratings, or `--guest-photos` for up to 3 photos per hotel from guest reviews.
 
 ```bash
-python3 scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --top 4 --dealbreakers
+python scripts/hotel_compare.py Lisbon 2027-04-14 2027-04-17 --adults 2 --top 4 --min-review 8 --hotelist
 ```
 
-<img src="assets/compare.png" alt="Six Lisbon hotels in one image, each with a photo, price and review score" width="880">
+<img src="assets/compare.png" alt="Four Lisbon hotels in one image, each with a drawing in place of the photo, a price and a review score" width="880">
+
+The names, prices and scores in this picture are from a real run. Drawings replace the hotels' photos
+here; the tool shows the photos.
 
 For one hotel, `hotel_reviews.py` counts deal-breakers and shows quotes. A problem is `REPEATED` when
-at least 3 reviews and at least 5% of reviews mention it. Example from a real run:
+at least 3 reviews and at least 5% of reviews mention it. The tool looks for words, so it can count a
+sentence such as "no noise at all" by mistake. Read the quotes before you reject a hotel. Example from
+a real run:
 
 ```text
 ⚠ REPEATED dirt or smell: 12 (17.4%), newest 2026-12-15: "... very old and not clean room."
@@ -167,12 +184,12 @@ Booking.com, Agoda, Wego and Trip.com. It asks Google Hotels only when `--source
 `google`, for example `--sources google,wego`.
 
 ```bash
-python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2
+python scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17 --km 2
 ```
 
 Use `--sources wego` for a fast browser-free answer, or `--near LAT,LON` to skip geocoding.
 Booking, Agoda and Trip.com need a browser; Google and Wego do not. For Trip.com alone,
-`python3 scripts/tripcom_value.py area "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17`
+`python scripts/tripcom_value.py area "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17`
 adds private-room filters and room-level inspection.
 
 `area_search.py` accepts a place only if it is in the city that you name: within 100 km of the city
@@ -188,7 +205,7 @@ checks one hotel, keeps a history, and alerts when the price falls below what yo
 scheduled job once or twice a day; it never books or cancels.
 
 ```text
-$ python3 scripts/hotel_watch.py "Smy Lisboa" Lisbon 2027-04-14 2027-04-17 --paid 300 --currency EUR --adults 2
+$ python scripts/hotel_watch.py "Smy Lisboa" Lisbon 2027-04-14 2027-04-17 --paid 300 --currency EUR --adults 2
 HOTEL WATCH Smy Lisboa, Lisbon 2027-04-14..2027-04-17: EUR 238 for 2 adult(s), 1 room(s) via Hotel Site
 ```
 
@@ -204,7 +221,7 @@ default it shows only fares sold by the airline itself. Source adapters live in
 themselves (see [Browser tools and terms](#browser-tools-and-terms)).
 
 ```bash
-python3 scripts/best_fares.py JFK LHR 2027-03-10
+python scripts/best_fares.py JFK LHR 2027-03-10
 ```
 
 <img src="assets/flights.png" alt="best_fares.py output: airline fares from JFK to LHR from Google Flights and Wego" width="880">
@@ -222,7 +239,8 @@ three of four routes. With an airline fare, you change or refund the ticket with
 | Hide separate-ticket connections | `--no-self-transfer` |
 | Fast answer without Wego | `--no-wego` |
 
-City codes such as `LON`, `NYC`, `PAR` or `TYO` search all airports of the city.
+City codes such as `LON`, `NYC`, `PAR` or `TYO` search all airports of the city. They also work in
+`split_tickets.py --via LON`, which makes 2 to 4 searches for each hub.
 
 ## Use with an AI agent
 
@@ -303,26 +321,26 @@ Use `--help` on any script for all options.
 <br>
 
 ```bash
-# Hotels from Wego, Skiplagged and Trivago; 3 cheapest Skiplagged hotels checked with tax
-python3 scripts/best_hotels.py Paris 2027-05-01 2027-05-04 --adults 2 --confirm 3
+# Hotels from Wego, Skiplagged and Trivago; rooms of the 3 cheapest hotels checked live, with tax
+python scripts/best_hotels.py Paris 2027-05-01 2027-05-04 --adults 2 --confirm 3
 
 # Hotels by quality rating
-python3 scripts/hotelist.py search Lisbon --max-usd 150
+python scripts/hotelist.py search Lisbon --max-usd 150
 
 # Flights and hotel for a whole trip, with live room checks
-python3 scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17 --verify-hotels
+python scripts/trip_planner.py FRA Lisbon:LIS:2027-04-14:2027-04-17 --verify-hotels
 
 # Multi-city: tries one ticket, then falls back to separate live-quoted legs
-python3 scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
+python scripts/multicity_prices.py JFK:LHR:2027-03-10 CDG:JFK:2027-03-20
 
 # Cheap destinations in Europe (or --prefilter 12 for a faster shortlist)
-python3 scripts/discover.py LHR 2027-07-15 --return 2027-07-22 --region europe --max-price 600
+python scripts/discover.py LHR 2027-07-15 --return 2027-07-22 --region europe --max-price 600
 
 # Alert when a fare falls below 280
-python3 scripts/fare_watch.py JFK LHR 2027-03-10 --currency USD --below 280
+python scripts/fare_watch.py JFK LHR 2027-03-10 --currency USD --below 280
 
 # Checked-bag allowance of each fare
-python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10
+python scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10
 ```
 
 </details>
@@ -341,7 +359,7 @@ python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10
 | `💵 EUR 24 of it due at the hotel` | The price includes this fee, paid at the hotel. |
 | `💵 incl. ≈EUR 27 fees (est.)` | Estimated fee included in an Agoda total. |
 | `+taxes not in price` | Booking.com adds taxes on top. |
-| `+tax` | Skiplagged's list price before tax; `--confirm` gets the price with tax. |
+| `+tax` | Skiplagged's list price before tax. `--confirm N` checks only the N cheapest hotels with tax. |
 | `✓` | Rooms were checked live, with tax. |
 | `⚠fewRev` | Fewer than 20 reviews. |
 | `⚠ REPEATED` | At least 3 reviews and 5% of reviews report this problem. |
@@ -358,9 +376,9 @@ python3 scripts/tripcom_flights.py LIS LHR 2027-04-17 --top 10
 Save your currency, country and usual party once:
 
 ```bash
-python3 scripts/settings.py init                # answer a few questions
-python3 scripts/settings.py set currency EUR    # or set one value
-python3 scripts/settings.py show                # see each value and its origin
+python scripts/settings.py init                # answer a few questions
+python scripts/settings.py set currency EUR    # or set one value
+python scripts/settings.py show                # see each value and its origin
 ```
 
 The tool uses the first value it finds:
@@ -373,7 +391,9 @@ The tool uses the first value it finds:
 Currency notes use a static USD anchor by default. Set `FTP_LIVE_FX=1` to fetch live rates
 (open.er-api.com, cached 12 h, falling back to the static anchor if offline).
 
-`fare_watch.py`, `multicity_prices.py` and `split_tickets.py` use your party and cabin too. AI agents
+`fare_watch.py`, `multicity_prices.py`, `split_tickets.py`, `scan_legs.py`, `wego.py` and
+`skiplagged.py flights` use your party and cabin too. Their prices are totals for the party.
+`hotel_verify.py` uses your adults, children, ages and rooms. AI agents
 and scheduled jobs never see the questions; they use defaults and print one notice. Save a settings
 file or set `FTP_NO_SETUP=1` to stop the notice.
 
@@ -409,8 +429,8 @@ example `https://example.org/search`.
 
 ## Cache
 
-Responses are cached on disk (in the temp folder; see `python3 scripts/cache.py path`) so repeat runs
-are fast and gentle on rate limits. Inspect with `cache.py stats` or `cache.py list`, and clear with
+Responses are cached in `~/.cache/travelsleuth/responses`, so repeat runs are fast and gentle on rate
+limits. Files older than 31 days are deleted. Inspect with `cache.py stats` or `cache.py list`, and clear with
 `cache.py clear` (`--older-than SECONDS` for aged entries only).
 
 ## Browser tools and terms
@@ -431,7 +451,7 @@ never closes a browser that you opened. During a search, a browser icon can appe
 
 For hotels, the tool finds a browser in this order: `FTP_CDP_URL` → [agent-browser](https://github.com/vercel-labs/agent-browser)
 if installed → a browser listening on port 9222/9223/9229 → installed Chrome, Chromium or Edge. Run
-`python3 scripts/browser.py` to see which it will use. A `hotel_verify.py` search takes about 65–75
+`python scripts/browser.py` to see which it will use. A `hotel_verify.py` search takes about 65–75
 seconds. Do not use headless mode: on 16 Dec 2026 Booking.com sent headless Chrome a page with no
 hotels and no error; the tool prints a warning when the browser is headless. `tripcom_value.py
 --photos` also needs [ffmpeg](https://ffmpeg.org/) on `PATH` or in `FFMPEG`.
@@ -452,8 +472,12 @@ Scans make many searches, so they read the plain page first: `discover.py`, `sca
 plain page lists fewer than 5 flights. They can miss a cheaper fare. To check the best result, run a
 single search on it.
 
-The browser opens in an off-screen window, with the tool's own empty profile. It does not log in.
+The browser opens in an off-screen window, with the tool's own profile
+(`~/.cache/travelsleuth/browser`). It does not log in.
 Google's own page makes the search request. The tool only reads the answer.
+
+In Europe, Google asks about cookies before it shows a page. The tool answers "Reject all" in advance.
+This was not tested from a European address.
 
 For flights, the tool finds a browser in this order: `FTP_CDP_URL` → installed Chrome, Chromium or
 Edge → agent-browser → a browser on port 9222/9223/9229. In a test, Google's flight page showed fares
@@ -495,7 +519,7 @@ It does not open them.
   stop. The tool checks the room type live for about one of the cheapest hotels per stop. The output
   says `SHARED ROOM (dorm/capsule)` only when that check finds a shared room. Thus the lowest price
   can be a dorm bed without this label. To filter out dorm beds and capsules, run
-  `python3 scripts/settings.py set private_rooms yes`. The output can also say `TAX NOT INCLUDED` or
+  `python scripts/settings.py set private_rooms yes`. The output can also say `TAX NOT INCLUDED` or
   `no answer from <source>`. Fees that you pay at the hotel (for example a resort fee) can be missing.
   `hotel_verify.py` shows them for Agoda and Trip.com.
 - **Area search reads a capped candidate list.** Booking checks property-page coordinates for the
@@ -554,14 +578,16 @@ The tests run offline and do not call any live source.
 
 ```bash
 cd scripts
-python3 test_edge_cases.py
-python3 test_best_fares.py
-python3 test_settings_hotels.py
-python3 test_gflink.py
-python3 test_error_envelope.py
-python3 test_hotel_fees.py
-python3 test_parser_fixtures.py
-python3 test_fuzz_parsers.py
+python test_edge_cases.py
+python test_best_fares.py
+python test_settings_hotels.py
+python test_gflink.py
+python test_error_envelope.py
+python test_hotel_fees.py
+python test_hotel_city.py
+python test_parser_fixtures.py
+python test_fuzz_parsers.py
+python test_architecture.py
 ```
 
 Script self-tests: `gf_browser.py --selftest`, `browser.py --selftest`, `hotel_compare.py --selftest`, `hotel_reviews.py

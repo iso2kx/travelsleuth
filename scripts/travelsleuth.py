@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """travelsleuth.py - one command for every tool in this repository.
 
-    python3 scripts/travelsleuth.py flights JFK LHR 2027-03-10
-    python3 scripts/travelsleuth.py hotel-verify "Lisbon, Portugal" 2027-04-14 2027-04-17
-    python3 scripts/travelsleuth.py doctor
-    python3 scripts/travelsleuth.py --help
+    python scripts/travelsleuth.py flights JFK LHR 2027-03-10
+    python scripts/travelsleuth.py hotel-verify "Lisbon, Portugal" 2027-04-14 2027-04-17
+    python scripts/travelsleuth.py doctor
+    python scripts/travelsleuth.py --help
 
 Every subcommand takes the same arguments as its script under scripts/. Use
 `travelsleuth.py <command> --help` for its options.

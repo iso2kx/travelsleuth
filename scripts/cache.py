@@ -4,10 +4,10 @@
 The cache stores flight/hotel/search answers so repeated runs are fast and do not
 spend rate limits. Entries are plain JSON files in ~/.cache/travelsleuth/responses.
 
-    python3 scripts/cache.py stats [--json]
-    python3 scripts/cache.py list [--json] [--limit 20]
-    python3 scripts/cache.py clear [--older-than SECONDS] [--json]
-    python3 scripts/cache.py path
+    python scripts/cache.py stats [--json]
+    python scripts/cache.py list [--json] [--limit 20]
+    python scripts/cache.py clear [--older-than SECONDS] [--json]
+    python scripts/cache.py path
 """
 import argparse
 import json

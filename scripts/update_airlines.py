@@ -6,8 +6,8 @@ updated source containing airline codes, names and validity dates. We keep only 
 entries and apply a small reviewed fixups file for recent renames/mergers that upstream
 has not caught up with yet.
 
-    python3 update_airlines.py
-    python3 update_airlines.py --input /tmp/optd_airlines.csv
+    python update_airlines.py
+    python update_airlines.py --input /tmp/optd_airlines.csv
 """
 import argparse
 import csv

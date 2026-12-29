@@ -4,10 +4,10 @@ Why: cheapest-first city lists in big Chinese cities are all suburbs, and the li
 things that decide value for a traveller (window, m2, complaint themes, real room photos).
 
   # 1. hotels near a POI (metro station / street), cheapest first, 8+ private rooms
-  python3 scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17 --top 30
+  python scripts/tripcom_value.py area "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17 --top 30
   # 2. inspect finalists: cheapest rooms' specs, subscores, complaint summary, recent reviews, photo grid
-  python3 scripts/tripcom_value.py inspect 2027-10-21 2027-10-24 <hotelId> <hotelId> --photos
-  python3 scripts/tripcom_value.py selftest
+  python scripts/tripcom_value.py inspect 2027-10-21 2027-10-24 <hotelId> <hotelId> --photos
+  python scripts/tripcom_value.py selftest
 Needs a browser the script can drive (browser.py finds or starts one; --port N to choose).
 Searches are for 1 adult, 1 room, private rooms, guest score 8+ (Trip.com list filters).
 Photo grids -> ~/.cache/travelsleuth/hotelimgs/grid_<hotelId>.jpg (FTP_PHOTO_DIR to change) ;

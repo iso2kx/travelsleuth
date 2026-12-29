@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """area_search.py — hotels near a landmark or station across Booking, Agoda, Wego and Trip.com.
 
-    python3 scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17
-    python3 scripts/area_search.py "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17 --km 2 --sources tripcom,wego
+    python scripts/area_search.py "Lisbon, Portugal" "Baixa-Chiado" 2027-04-14 2027-04-17
+    python scripts/area_search.py "Wuhan, Hubei, China" "Jianghan Road" 2027-04-14 2027-04-17 --km 2 --sources tripcom,wego
 
 Each source is searched for the stay and filtered to hotels within --km of the resolved place
 (default 2 km). Booking.com, Agoda and Trip.com need a browser (browser.py finds one); Wego does
