@@ -316,7 +316,8 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
         if res is None and backend_err is not None:
             # Never let a backend fault masquerade as "no flights on this route".
             if page_note:
-                backend_err.args = (f"{backend_err} Results page: {page_note}.",)
+                backend_err.message += f" Results page: {page_note}."  # best_fares.py prints the message
+                backend_err.args = (f"{backend_err.source}: {backend_err.message}",)
             raise backend_err
         if res is None and page_note and page_note != _NONE_LISTED:
             # The page could not be read, and the old endpoint's empty list proves nothing: it is often empty.

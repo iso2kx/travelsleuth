@@ -167,7 +167,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                 status[name] = {"ok": True, "rows": len(results[name]), "note": note,
                                 "secs": secs}
             except SearchBackendError as e:
-                status[name] = {"ok": False, "fault": True, "error": e.message[:200]}
+                status[name] = {"ok": False, "fault": True, "error": e.message[:500]}
             except ProviderError as e:
                 # typed provider fault: never mistaken for a route with no flights
                 status[name] = {"ok": False, "fault": bool(e.retryable), "error": e.message[:200]}

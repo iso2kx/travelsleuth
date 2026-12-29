@@ -2256,6 +2256,25 @@ def test_names_of_another_kind_need_the_same_building():
     assert n(row("booking", "Vista Apartments"), row("agoda", "Vista Apartment")) == 1
 
 
+def test_a_google_fault_also_says_why_the_page_failed():
+    from unittest import mock
+    import best_fares as B
+    import flight_prices as fp
+    from _common import SearchBackendError
+
+    class Old:
+        def search(self, *a, **k):
+            raise SearchBackendError(13, 326)
+    why = "browser: Chrome did not start; HTTP 429"
+    with mock.patch.object(fp, "_read_page", lambda *a, **k: (None, why, False)), \
+            mock.patch.object(fp, "SearchFlights", Old), mock.patch.object(fp, "throttle", lambda *a, **k: None), \
+            mock.patch.object(fp, "backoff", lambda *a, **k: 0), mock.patch.object(fp, "cache_get", lambda *a, **k: None):
+        r = B.best_fares("JFK", "LHR", "2027-03-10", currency="USD", wego=False, direct_only=True)
+    s = r["sources"]["google"]
+    assert not s["ok"] and s["fault"], s
+    assert "gRPC 13" in s["error"] and why in s["error"], s["error"]
+
+
 def test_reviews_never_come_from_another_city():
     import hotel_reviews as R
 
