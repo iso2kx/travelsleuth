@@ -675,6 +675,7 @@ def _agoda_graphql_rows(city, checkin, checkout, currency, adults, rooms, childr
             "_size_hint": (f"{enrich['cheapestRoomSizeSqm']:.0f} sqm"
                            if enrich.get("cheapestRoomSizeSqm") else ""),
             "addr": area,
+            "_city": ", ".join(x["name"] for x in (addr.get("city"), addr.get("country")) if (x or {}).get("name")),
             "taxes": "includes taxes" if incl is not None else "",
             "star": str(int(ii["rating"])) if isinstance(ii.get("rating"), (int, float)) else "",
             "beach": "",
@@ -795,16 +796,103 @@ _TRIPCOM_MORE_JS = r"""(()=>{
   return JSON.stringify({ok:1, x:r.left+r.width/2, y:r.top+r.height/2, n:c.length});
 })()"""
 
+# ---- is it the city that the user named? ----
+# Agoda writes "Las Vegas (NV), United States", Trip.com "Clark County, Nevada, United States"
+_STATE_CODES = dict(x.split(":") for x in (
+    "al:alabama ak:alaska az:arizona ar:arkansas ca:california co:colorado ct:connecticut de:delaware "
+    "dc:district_of_columbia fl:florida ga:georgia hi:hawaii id:idaho il:illinois in:indiana ia:iowa ks:kansas "
+    "ky:kentucky la:louisiana me:maine md:maryland ma:massachusetts mi:michigan mn:minnesota ms:mississippi "
+    "mo:missouri mt:montana ne:nebraska nv:nevada nh:new_hampshire nj:new_jersey nm:new_mexico ny:new_york "
+    "nc:north_carolina nd:north_dakota oh:ohio ok:oklahoma or:oregon pa:pennsylvania ri:rhode_island "
+    "sc:south_carolina sd:south_dakota tn:tennessee tx:texas ut:utah vt:vermont va:virginia wa:washington "
+    "wv:west_virginia wi:wisconsin wy:wyoming ab:alberta bc:british_columbia mb:manitoba nb:new_brunswick "
+    "nl:newfoundland_and_labrador ns:nova_scotia on:ontario pe:prince_edward_island qc:quebec sk:saskatchewan"
+).split())
+_STATE_CODES = {k: v.replace("_", " ") for k, v in _STATE_CODES.items()}
+_STATES = set(_STATE_CODES.values())
+_PLACE_ALIAS = {**_STATE_CODES, "us": "united states", "usa": "united states", "uk": "united kingdom",
+                "england": "united kingdom", "scotland": "united kingdom", "wales": "united kingdom",
+                "uae": "united arab emirates"}
+
+
+def _place_parts(text):
+    """'Las Vegas (NV), USA' -> ['las vegas', 'nevada', 'united states']: the name, then state and country."""
+    t = re.sub(r"\(([^)]*)\)", r", \1", fold(text)).replace(".", "")
+    parts = [p for p in (re.sub(r"[\W_]+", " ", x).strip() for x in t.split(",")) if p] or [""]
+    return parts[:1] + [_PLACE_ALIAS.get(p, p) for p in parts[1:]]
+
+
+def _same_name(want, has):
+    return f"{has} ".startswith(f"{want} ")          # "washington" = "washington dc", not "new york" = "york"
+
+
+def _rank_cities(city, cands):
+    """A site's city suggestions [{label, size}] -> (best first, sure). Most of the user's state/country
+    words first, then the same name, then the largest. sure=False: the text has a state or country and no
+    suggestion shows it, or only cities in another state do. Then _wrong_place must confirm the hotels
+    ("Vancouver, CA" is Canada, not California)."""
+    name, *quals = _place_parts(city)
+    quals, out = set(quals), []
+    for c in cands:
+        has, *rest = _place_parts(c["label"])
+        rest = set(rest)
+        other_state = quals & _STATES and rest & _STATES and not quals & rest & _STATES
+        out.append(((0 if other_state else len(quals & rest), _same_name(name, has), c["size"]), c))
+    out.sort(key=lambda x: x[0], reverse=True)
+    return [c for _k, c in out], bool(out) and (not quals or out[0][0][0] > 0)
+
+
+def _wrong_place(city, rows, sure):
+    """None when the hotels are in the city that the user named, else a message. It reads the hotels' own
+    city names and positions, never the city id that was searched. Suburbs and other spellings pass on
+    distance (geo.in_city). `sure` decides only when OpenStreetMap cannot."""
+    name, *quals = _place_parts(city)
+    labels = [r.get("city") or "" for r in rows]
+    parts = [_place_parts(x) for x in labels]
+    if 2 * sum(_same_name(name, p[0]) and set(quals) <= set(p[1:]) for p in parts) >= len(rows):
+        return None
+    import geo
+    try:
+        area = geo.city_area(city)
+    except geo.GeoUnavailable as e:
+        _dbg(str(e))
+        area = None
+    spots = [(r["lat"], r["lon"]) for r in rows if r.get("lat") is not None and r.get("lon") is not None]
+    ok = 2 * sum(geo.in_city(area, *s) for s in spots) >= len(spots) if area and spots else sure
+    if ok:
+        return None
+    found = max(labels, key=labels.count) or "a place that the site does not name"
+    return f"the hotels found are in {found}; could not match that to {city!r} -- refusing to mislabel"
+
+
 _TRIPCOM_CITY_CACHE = {}
 
 
 def _tripcom_city_id(city, cdp):
     """Resolve Trip.com's numeric city id via getHotelKeywords (runs in a trip.com tab).
-    Picks the first keyword whose tripType is CT (a city), else None."""
+    Only a keyword whose tripType is CT (a city) counts, and it must be in the state or country that the
+    user named: by its subtitle, else by its position. "Paris, Texas" used to become Paris, France."""
     ck = city.strip().lower()
     if ck in _TRIPCOM_CITY_CACHE:
         return _TRIPCOM_CITY_CACHE[ck]          # (cid, (lat, lon) | None)
     q = city.split(",")[0].strip()          # "Wuhan, Hubei, China" -> "Wuhan"
+    quals = _place_parts(city)[1:]
+    cities, sure = _rank_cities(city, _tripcom_suggest(q, cdp))
+    if quals and not sure:                  # "Paris" lists only France; "Paris texas" finds the other one
+        more, sure = _rank_cities(city, _tripcom_suggest(f"{q} {quals[0]}", cdp))
+        cities = more if sure else cities + more
+    if not sure:                            # no subtitle match ("Praha, Czechia"): the position decides
+        cities = [c for c in cities if c["centre"] and not _wrong_place(
+            city, [{"lat": c["centre"][0], "lon": c["centre"][1]}], False)]
+    if not cities:
+        return None, None
+    _TRIPCOM_CITY_CACHE[ck] = cities[0]["id"], cities[0]["centre"]
+    _dbg(f"tripcom city {city!r} -> {cities[0]}")
+    return _TRIPCOM_CITY_CACHE[ck]
+
+
+def _tripcom_suggest(q, cdp):
+    """Trip.com's city suggestions for a search word: [{id, label, size, centre}], in its own order."""
     body = {"queryInfo": {"keyword": q, "actionType": "destination"},
             "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip",
                      "locale": "en-XX", "currency": "USD", "isSSR": False}}
@@ -824,20 +912,10 @@ def _tripcom_city_id(city, cdp):
         cands = json.loads(r.get("result", {}).get("result", {}).get("value") or "[]")
     except Exception:
         cands = []
-    # prefer a city whose subtitle mentions a qualifier the caller gave ("Guangdong", "China")
-    quals = [p.strip().lower() for p in city.split(",")[1:] if p.strip()]
-    cities = [c for c in cands if c.get("t") == "CT" and c.get("id")]
-    best = None
-    for c in cities:
-        if quals and any(qq in (c.get("sub") or "").lower() for qq in quals):
-            best = c; break
-    best = best or (cities[0] if cities else None)
-    cid = best["id"] if best else None
-    centre = ((best["lat"], best["lon"]) if best and isinstance(best.get("lat"), (int, float))
-              and best.get("lat", -1) > -90 and best.get("lat") != -1 else None)
-    _TRIPCOM_CITY_CACHE[ck] = (cid, centre)
-    _dbg(f"tripcom city {city!r} -> {cid} centre {centre} (cands {cands[:3]})")
-    return cid, centre
+    return [{"id": c["id"], "label": f"{c.get('n') or ''}, {c.get('sub') or ''}", "size": 0,
+             "centre": ((c["lat"], c["lon"]) if isinstance(c.get("lat"), (int, float))
+                        and isinstance(c.get("lon"), (int, float)) and c["lat"] > -90 and c["lat"] != -1 else None)}
+            for c in cands if c.get("t") == "CT" and c.get("id")]
 
 
 def _tripcom_list_filters(private_only=False, min_score=None, free_cxl=False, max_km=None):
@@ -1174,14 +1252,16 @@ def _tripcom_scrape(city, checkin, checkout, currency, adults, rooms, children, 
 _AGODA_CITY_CACHE = {}
 
 
-def _agoda_city_id(city, port, cdp=None, fresh=False):
-    """Resolve Agoda's numeric city id via their own autocomplete endpoint.
+def _agoda_city_ids(city, port, cdp=None, fresh=False):
+    """Resolve Agoda's numeric city ids via their own autocomplete endpoint.
 
     Agoda's /search page HARD-REQUIRES a numeric ?city=<id>. A free-text
     ?text=<name> silently 302s to the homepage (this cost a debugging cycle:
     the page looked 'empty' when in fact the search never ran). The endpoint
     must be called from an agoda.com origin, so it runs inside the CDP tab.
-    Returns the id with the most properties, or None.
+    Returns (ids, sure), best first: see _rank_cities. Only SearchType 1 is a city. The list also has
+    landmarks and hotels, each with the id and hotel count of the city it is in: "Las Vegas Casino" is in
+    Budapest, and that count is larger than Las Vegas's own (29 Dec 2026: 97 hotels in Budapest).
     """
     ck = city.strip().lower()
     if ck in _AGODA_CITY_CACHE:
@@ -1189,6 +1269,7 @@ def _agoda_city_id(city, port, cdp=None, fresh=False):
 
     own_tab = cdp is None
     sess = None
+    ids, sure = [], False
     try:
         if own_tab:
             from browser_session import BrowserSession
@@ -1199,19 +1280,21 @@ def _agoda_city_id(city, port, cdp=None, fresh=False):
         js = ("(async()=>{try{const r=await fetch('/api/cronos/search/GetUnifiedSuggestResult"
               "/3/1/1/0/en-us/?searchText=" + urllib.parse.quote(city) + "&origin=" + _origin() + "',"
               "{headers:{accept:'application/json'}});const j=await r.json();"
-              "return JSON.stringify((j.ViewModelList||[]).map(v=>({c:v.CityId,h:v.NoOfHotels})));}"
+              "return JSON.stringify((j.ViewModelList||[]).map(v=>({c:v.CityId,h:v.NoOfHotels,t:v.SearchType,r:v.ResultText})));}"
               "catch(e){return '[]'}})()")
         r = cdp("Runtime.evaluate", {"expression": js, "awaitPromise": True, "returnByValue": True})
         cands = json.loads(r.get("result", {}).get("result", {}).get("value") or "[]")
-        best = max((c for c in cands if c.get("c")), key=lambda c: c.get("h") or 0, default=None)
-        cid = best["c"] if best else None
-    except Exception:
-        cid = None
+        cands, sure = _rank_cities(city, [{"id": c["c"], "size": c.get("h") or 0, "label": c.get("r") or ""}
+                                          for c in cands if c.get("c") and c.get("t") == 1])
+        ids = [c["id"] for c in cands]
+    except Exception as e:
+        _dbg(f"agoda city lookup: {type(e).__name__}: {e}")
     finally:
         if own_tab and sess:
             sess.close()
-    _AGODA_CITY_CACHE[ck] = cid
-    return cid
+    if ids:
+        _AGODA_CITY_CACHE[ck] = ids, sure
+    return ids, sure
 
 
 def _agoda_url(city, checkin, checkout, currency, adults, rooms, children, nflt, city_id=None):
@@ -1649,8 +1732,8 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
     if merchant == "agoda":
         # one agoda.com tab for both the city-id lookup and the GraphQL call (was two tabs, each
         # with its own blind 9 s home-page wait)
-        cid = _AGODA_CITY_CACHE.get(city.strip().lower())
-        graw = gerr = None
+        ids, sure = _AGODA_CITY_CACHE.get(city.strip().lower()) or ([], False)
+        cid = gr = gerr = wrong = None
         a_sess = None
         try:
             from browser_session import BrowserSession
@@ -1658,27 +1741,34 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
             a_cdp = a_sess.cdp
             a_sess.navigate("https://www.agoda.com/")
             _wait_origin_ready(a_cdp, "agoda.com", 9)
-            cid = cid or _agoda_city_id(city, port, a_cdp)
-            if cid:
+            if not ids:
+                ids, sure = _agoda_city_ids(city, port, a_cdp)
+            # hotels in the wrong place: ask once more, for the next city when the first was a guess
+            for cid in (ids[:1] * 2 if sure else (ids * 2)[:2]):
                 # Preferred path: Agoda's own GraphQL endpoint. Richer (room size, tax-exclusive
                 # rate, availability counts) and ~3x the inventory of the rendered page.
                 # Falls back to DOM scraping if the endpoint or the template drifts.
                 graw, gerr = _agoda_graphql_rows(city, checkin, checkout, currency, adults,
                                                  rooms, children, port, cid, nights, cdp=a_cdp)
+                if wrong and not graw:
+                    break               # keep the refusal: the page fallback cannot check the city
+                gr = _normalise(graw or [], merchant, city, nights, currency)
+                wrong = _wrong_place(city, gr, sure)
+                if not wrong:
+                    break
         except Exception as e:
             gerr = f"{type(e).__name__}: {e}"
         finally:
             if a_sess:
                 a_sess.close()
-        if not cid:
+        if not ids:
             if gerr:        # the agoda.com tab itself failed (attach/navigate): report that error
                 return [], f"Agoda failed before the city-id lookup: {gerr}", ""
             return [], ("could not resolve Agoda numeric city id for %r — their /search "
                         "redirects to the homepage without it" % city), ""
-        kw["city_id"] = cid
-        if graw:
-            gr = _normalise(graw, merchant, city, nights, currency)
-            return gr, None, f"https://www.agoda.com/graphql/search [citySearch cityId={cid}]"
+        kw["city_id"] = cid = cid or ids[0]
+        if gr:
+            return [] if wrong else gr, wrong, f"https://www.agoda.com/graphql/search [citySearch cityId={cid}]"
         _dbg(f"agoda graphql fell back to DOM: {gerr}")
     url = spec["url"](city, checkin, checkout, currency, adults, rooms, children, nflt, **kw)
     from browser_session import BrowserSession
@@ -1741,6 +1831,9 @@ def _scrape_merchant(merchant, city, checkin, checkout, currency, adults, rooms,
         r = cdp("Runtime.evaluate", {"expression": spec["scrape"], "returnByValue": True})
         raw = json.loads(r.get("result", {}).get("result", {}).get("value") or "[]")
         rows = _normalise(raw, merchant, city, nights, currency)
+        if merchant == "agoda" and rows:        # the page shows no city or position: only a sure id passes
+            err = _wrong_place(city, rows, sure)
+            rows = [] if err else rows
         if not keep_tab:
             try:
                 cdp("Page.navigate", {"url": _REUSE_URL_TAG})
@@ -1840,8 +1933,9 @@ def _group_offers(all_rows):
 # 4: stricter name matching, taxes on top counted in the ranking, star filter on every site;
 # 5: same-name hotels farther than 400 m apart stay separate;
 # 6: generic tier words (standard/classic/basic) ignored by room_match;
-# 7: match_basis field and private/ensuite ignored by room_match).
-_RESULT_SCHEMA = 7
+# 7: match_basis field and private/ensuite ignored by room_match;
+# 8: hotels outside the named city are refused).
+_RESULT_SCHEMA = 8
 
 
 def verify(city, checkin, checkout, currency=None, private_only=False, port=None,

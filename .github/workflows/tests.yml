@@ -35,6 +35,7 @@ jobs:
           python test_gflink.py
           python test_error_envelope.py
           python test_hotel_fees.py
+          python test_hotel_city.py
           python test_parser_fixtures.py
           python test_fuzz_parsers.py
           python test_architecture.py
