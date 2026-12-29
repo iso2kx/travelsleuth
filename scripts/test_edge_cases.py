@@ -2242,6 +2242,173 @@ def test_browser_help_starts_no_browser():
     assert p.returncode == 0 and "--selftest" in p.stdout + "--selftest" and len(p.stdout) > 200, (p.returncode, p.stdout, p.stderr)
 
 
+def test_names_of_another_kind_need_the_same_building():
+    import hotel_verify as V
+
+    def row(m, name, **k):
+        return V._normalise([{"name": name, "price": "100", **k}], m, "Porto", 1, "EUR")[0]
+    pos = {"_lat": 41.15, "_lon": -8.61}
+    near = {"_lat": 41.1520, "_lon": -8.61}  # 220 m away
+    n = lambda *rows: len(V._group_offers(list(rows)))  # noqa: E731
+    assert n(row("agoda", "Central Suites", **pos), row("tripcom", "Central House", **near), row("booking", "Hotel Central")) == 3
+    assert n(row("agoda", "Central Suites", **pos), row("tripcom", "Hotel Central", **pos)) == 1  # the same building
+    assert n(row("booking", "Lisbon Star Inn"), row("agoda", "Star Inn Lisbon")) == 1  # one kind: the name is enough
+    assert n(row("booking", "Vista Apartments"), row("agoda", "Vista Apartment")) == 1
+
+
+def test_reviews_never_come_from_another_city():
+    import hotel_reviews as R
+
+    def kw(name, sub="", pt=None):
+        c = {"keywordId": 1, "keyword": name, "tripType": "H", "displayTexts": [{"value": sub}]}
+        if pt:
+            c["coordinateItemList"] = [{"coordinateType": "NORMAL", "latitude": pt[0], "longitude": pt[1]}]
+        return {"data": {"mainKeywordList": {"keywords": [{"keyword": {"keywordContentInfo": c}}]}}}
+    m = R.trip_match(kw("Central Hotel", "Madrid, Spain"), "Central Hotel", "Porto")
+    assert m["hit"] is None and "Madrid, Spain" in m["why"] and not m["ambiguous"], m
+    assert R.trip_match(kw("Central Hotel", "Firenze, Italy"), "Central Hotel", "Florence, Italy")["hit"]
+    assert R.trip_match(kw("Central Hotel"), "Central Hotel", "Porto")["hit"]  # no address, no position: not known
+    porto = lambda p: abs(p[0] - 41.15) + abs(p[1] + 8.61) < 1  # noqa: E731
+    assert R.trip_match(kw("Central Hotel", "Vila Nova de Gaia", (41.13, -8.61)), "Central Hotel", "Porto", porto)["hit"]
+    assert not R.trip_match(kw("Central Hotel", "Porto Alegre", (-30.0, -51.2)), "Central Hotel", "Porto", porto)["hit"]
+
+    def wego(tool, a):
+        return ({"results": [{"id": 5, "name": "Central Hotel", "type": "hotel"}]} if tool == "places_find_location"
+                else {"location": {"lat": 40.4, "lng": -3.7}})
+    hid, _, why = R.wego_find("Central Hotel", "Porto", call=wego, in_city=porto)
+    assert hid is None and "not in Porto" in why, why
+    assert R.wego_find("Central Hotel", "Porto", call=wego)[0] == 5
+    for a, b in (("Art's Hotel", "Arts Hotel"), ("King\u2019s Inn", "Kings Inn"), ("King's Inn", "KING'S INN")):
+        assert R.name_score(a, b, "Lisbon") == 1.0, (a, b)
+    assert R._words("L'Hermitage") == R._words("L Hermitage")
+
+
+def test_tripcom_refusal_is_not_kept_as_an_answer():
+    import hotel_reviews as R
+    with tempfile.TemporaryDirectory() as tmp, patched(R, _trip_post=lambda *a, **k: {"ResponseStatus": {"Ack": "Failure"}},
+                                                       wego_find=lambda *a, **k: (None, None, "no Wego hotel with this name")):
+        os.environ["FTP_REVIEWS_CACHE"] = tmp
+        try:
+            d = R.check("Hotel X", "Lisbon")
+        finally:
+            del os.environ["FTP_REVIEWS_CACHE"]
+        assert "did not answer" in d["tripcom_error"] and os.listdir(tmp) == [], (d, os.listdir(tmp))
+
+
+def test_watch_names_and_kinds_of_price():
+    import hotel_watch as W
+    assert W.extra_words("Hyatt", "Park Hyatt Tokyo", "Tokyo") == {"park"}
+    assert not W.extra_words("Circus Circus", "Circus Circus Hotel, Casino & Theme Park", "Las Vegas")
+    past = [{"price": 300, "source": "wego", "seller": "Hotels.com (Double)"}, {"price": 250, "source": "wego", "seller": W._SEARCH_PRICE}]
+    assert W.evaluate(240, 400, 1000, past, "wego", "EUR", "refundable room") == (["new low (was 300)"], 300)
+    assert W.evaluate(255, 400, 1000, past, "wego", "EUR", "any room") == ([], 250)
+    with tempfile.TemporaryDirectory() as tmp:
+        for price, want in ((300.2, "paid EUR 300, no change"), (280, "-20"), (320, "+20")):
+            q = {"status": "ok", "price": price, "seller": "S", "link": None, "hotel": "Hotel X", "source": "trivago"}
+            with patched(W, check=lambda *a, **k: q):
+                out = run_main(W._main, ["Hotel X", "Lisbon", IN, OUT, "--paid", "300", "--currency", "EUR", "--adults", "2",
+                                         "--min-drop", "500", "--file", os.path.join(tmp, "h.jsonl")])[1]
+            assert want in out, out
+
+
+def test_google_hotel_price_in_another_currency():
+    import hotel_fares as H
+    card = '<div class="uaTTDe"><h2 class="BgYkof">Hotel A</h2><span>{0}59</span><span>{0}176 total</span><span>3 nights</span></div>'
+    for sign, cur, good in (("$", "EUR", False), ("$", "USD", True), ("$", "AUD", True), ("€", "EUR", True), ("€", "USD", False),
+                            ("SGD ", "SGD", True), ("SGD ", "EUR", False), ("¥", "USD", False), ("RM ", "MYR", True)):
+        if good:
+            assert H.parse_cards(card.format(sign), 3, cur)[0]["price"] == 176, (sign, cur)
+        else:
+            assert "not in " + cur in str(raises(RuntimeError, H.parse_cards, card.format(sign), 3, cur))
+
+
+def test_hotel_scan_that_failed_is_not_exit_0():
+    import hotel_fares as H
+
+    def boom(*a, **k):
+        raise RuntimeError("no answer")
+    for extra in ("--flex=1", "--cities=Lisbon,Porto"):
+        for js in ([], ["--json"]):
+            with patched(H, run=boom):
+                assert run_main(H.main, ["Lisbon", IN, OUT, extra, *js])[0] == 2, extra
+            with patched(H, run=lambda *a, **k: (3, 90.0, [])):
+                assert run_main(H.main, ["Lisbon", IN, OUT, extra, *js])[0] == 0, extra
+
+    def no_primp(*a, **k):
+        raise ModuleNotFoundError("No module named 'primp'")
+    with patched(H, fetch=no_primp, throttle=lambda *a: None, backoff=lambda *a: None):
+        raises(ModuleNotFoundError, H.run, "Lisbon", IN, OUT, cache_ttl=0)
+
+
+def test_area_search_party_and_no_trip_com_for_wego():
+    import area_search as A
+    import geo
+    import hotel_verify as V
+    import tripcom_value as T
+    seen, asked = {}, []
+    here = {"lat": 38.71, "lon": -9.14, "name": "P"}
+
+    def scrape(city, ci, co, cur, adults, rooms, children, nights, port, **k):
+        asked.append(1)
+        seen.update(adults=adults, rooms=rooms, children=children, **k)
+        return [], None, ""
+    party = dict(adults=4, children=2, children_ages=[5, 9], rooms=2)
+    with patched(V, _tripcom_scrape=scrape, _port=lambda p: 1), patched(T, PORT=None, CUR=None):
+        A.search("Lisbon", "P", IN, OUT, near=(38.71, -9.14), sources="tripcom", currency="EUR", **party)
+        assert {k: seen[k] for k in party} == party and seen["private_only"] is False and seen["min_score"] is None, seen
+        T.area_rows("Lisbon", "P", IN, OUT, poi=here)  # the script on its own keeps its defaults
+        assert (seen["adults"], seen["private_only"], seen["min_score"]) == (1, True, 8), seen
+    del asked[:]
+    block = f"verify.trip.com {V._ASKS_HUMAN}, which"
+    with patched(V, _tripcom_scrape=lambda *a, **k: asked.append(1) or ([], block, "")), patched(T, PORT=None, CUR=None):
+        r = T.area_rows("Lisbon", "P", IN, OUT, poi={**here, "id": "77"})
+        assert r["err"] == block and len(asked) == 1, asked  # after a human check it does not ask again
+
+    def never(*a, **k):
+        raise AssertionError("a search of Wego only must not start a browser or ask Trip.com")
+    with patched(geo, resolve=lambda *a: None), patched(V, _port=never), patched(T, resolve_poi=never):
+        assert "--near" in str(raises(RuntimeError, A.search, "Lisbon", "Zzyzx", IN, OUT, sources="wego", adults=2, children=0))
+
+
+def test_tripcom_value_reports_the_puzzle_and_exit_codes():
+    import geo
+    import tripcom_value as T
+    page = json.dumps(["verify.trip.com", "Trip.com-Verification", ""])
+    with patched(T, _tab=lambda: ({"id": 1}, lambda *a: {"result": {"result": {"value": page}}}), _close=lambda t: None,
+                 _ev=lambda cdp, js: {}, PORT=1, CUR="EUR", time=type("C", (), {"sleep": staticmethod(lambda s: None)})), \
+            patched(geo, city_area=lambda c: None):
+        assert "human check" in str(raises(RuntimeError, T.resolve_poi, "Chiado", "Lisbon"))
+        assert "human check" in str(raises(RuntimeError, T.inspect, "1", IN, OUT, False))
+    row = {"total": 9, "name": "A", "url": ""}
+    for rows, err, want in (([row], None, 0), ([], "blocked", 2), ([], None, 1)):
+        with patched(T, PORT=None, CUR=None, area=lambda *a, **k: (rows, err)), patched(T.hv, _port=lambda p: 1):
+            assert run_main(T.main, ["area", "Lisbon", "Chiado", IN, OUT])[0] == want, (rows, err)
+
+
+def test_hotelist_fault_is_exit_2():
+    import hotelist as L
+
+    def reply(**result):
+        return patched(L.transport, request_json=lambda *a, **k: result)
+    with reply(error="rate limit"):
+        assert run_main(lambda a: _common.run_cli(L.main, a), ["cities"])[0] == 2
+    with reply(result={"isError": True, "content": [{"text": "Too many requests"}]}):
+        assert run_main(lambda a: _common.run_cli(L.main, a), ["cities"])[0] == 2
+    with reply(result={"isError": True, "content": [{"text": "Hotel not found"}]}):
+        assert "not found" in str(raises(SystemExit, L.main, ["hotel", "x"]))
+
+
+def test_website_text_cannot_steer_the_terminal():
+    import hotel_verify as V
+    evil = "Nice\x1b[2J\u202eevil\x9b hotel\nline"
+    assert _common.clean({"a": [evil, 1, None]}) == {"a": ["Nice[2Jevil hotel\nline", 1, None]}
+    assert _common.clean("Hôtel 東京 €5\tx") == "Hôtel 東京 €5\tx"
+    assert "\x1b" not in V._normalise([{"name": evil, "price": "9"}], "booking", "Lisbon", 1, "EUR")[0]["name"]
+    import transport
+    with patched(transport, request_text=lambda *a, **k: '{"n": "a\\u001b[31mb"}'):
+        assert transport.request_json("https://x.test") == {"n": "a[31mb"}
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

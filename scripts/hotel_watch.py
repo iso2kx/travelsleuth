@@ -87,14 +87,17 @@ def _tokens(name, city=""):
 
 
 # Words that may be extra in the matched name without making it a different hotel.
-_GENERIC = {"resort", "spa", "suites", "suite", "inn", "casino", "theme", "park", "apartments",
+_GENERIC = {"resort", "spa", "suites", "suite", "inn", "casino", "apartments",
             "apartment", "residences", "conference", "convention", "center", "centre"}
+
+
+_THEME_PARK = re.compile(r"\b(theme|water|amusement) ?park\b")  # "park" alone is a name: Park Hyatt, Park Inn
 
 
 def extra_words(query, matched, city=""):
     """Distinctive words of `matched` that are not in `query` and not generic hotel words.
     Empty = same hotel. 'Manor Motor Lodge' counts as extra; 'Hotel, Casino & Theme Park' does not."""
-    return _tokens(matched, city) - _tokens(query, city) - _GENERIC
+    return _tokens(_THEME_PARK.sub(" ", fold(matched)), city) - _tokens(query, city) - _GENERIC
 
 
 def pick_hotel(query, names, city=""):
@@ -152,6 +155,15 @@ def trivago_quote(name, city, ci, co, *, adults, rooms, currency, country):
             "link": best.get("deal_url"), "hotel": names[i], "source": "trivago"}
 
 
+_SEARCH_PRICE = "Wego search price"  # the cheapest room, often non-refundable
+
+
+def _terms(row):
+    """Which kind of price a row of the history holds: only prices of one kind can be compared."""
+    return row.get("terms") or ("any room" if row.get("seller") == _SEARCH_PRICE else
+                                "refundable room" if row.get("source") == "wego" else None)
+
+
 def wego_quote(name, city, ci, co, *, adults, rooms, currency, country, hotel_id=None):
     """Wego single-hotel search. Needs a strict, unambiguous name match (or hotel_id)."""
     from hotels import _client, WEGO_URL, wego_rooms, nights_between
@@ -193,7 +205,7 @@ def wego_quote(name, city, ci, co, *, adults, rooms, currency, country, hotel_id
         pn = (h.get("price") or {}).get("amountPerNight")
         if not pn:
             return {"status": "notfound", "error": f"wego: {h.get('name')} has no price"}
-        q = {"status": "ok", "price": float(pn) * n, "seller": "Wego search price", "link": None,
+        q = {"status": "ok", "price": float(pn) * n, "seller": _SEARCH_PRICE, "link": None,
              "hotel": h.get("name"), "source": "wego"}
         try:  # prefer a real free-cancellation room, with seller and link
             rr = [x for x in wego_rooms(hotel_id, sid, currency=currency, nights=n) if x.get("refundable")]
@@ -203,6 +215,7 @@ def wego_quote(name, city, ci, co, *, adults, rooms, currency, country, hotel_id
                          link=b.get("book_url"))
         except Exception:
             pass  # keep the search price
+        q["terms"] = "refundable room" if q["seller"] != _SEARCH_PRICE else "any room"
         return q
     except Exception as e:
         return {"status": "fault", "error": f"wego: {type(e).__name__}: {e}"[:200]}
@@ -303,9 +316,15 @@ def history(path):
     return out
 
 
-def evaluate(price, paid, min_drop, past, source, currency):
-    """-> (alerts list, previous low from the same source and currency or None)."""
-    same = [h["price"] for h in past if h.get("source") == source and h.get("currency", currency) == currency]
+def comparable(past, source, currency, terms=None):
+    """The earlier prices from the same source, in the same currency, for the same kind of room."""
+    return [h["price"] for h in past if h.get("source") == source and h.get("currency", currency) == currency
+            and _terms(h) == terms]
+
+
+def evaluate(price, paid, min_drop, past, source, currency, terms=None):
+    """-> (alerts list, previous low from comparable() or None)."""
+    same = comparable(past, source, currency, terms)
     prev_low = min(same) if same else None
     alerts = []
     if price <= paid - min_drop:
@@ -437,12 +456,12 @@ def _run(argv):
         else:
             print(msg)
         return 2
-    alerts, prev_low = evaluate(r["price"], a.paid, min_drop, past, r["source"], cur)
-    same = [h["price"] for h in past if h.get("source") == r["source"] and h.get("currency", cur) == cur] + [r["price"]]
+    alerts, prev_low = evaluate(r["price"], a.paid, min_drop, past, r["source"], cur, _terms(r))
+    same = comparable(past, r["source"], cur, _terms(r)) + [r["price"]]
     trend = f", low so far {min(same):.0f} over {len(same)} checks" if len(same) > 1 else ""
-    diff = a.paid - r["price"]
+    diff = round(r["price"] - a.paid)
     line = (f"{label}: {cur} {r['price']:.0f} for {a.adults} adult(s), {a.rooms} room(s) via {r.get('seller') or r['source']}"
-            f" [{r['source']}, {r.get('hotel')}] (paid {cur} {a.paid:.0f}, {'-' if diff >= 0 else '+'}{abs(diff):.0f}){trend}{note}")
+            f" [{r['source']}, {r.get('hotel')}] (paid {cur} {a.paid:.0f}, {f'{diff:+d}' if diff else 'no change'}){trend}{note}")
     if alerts:
         line += f" - ALERT: {'; '.join(alerts)}. May be another seller or room, and may leave out hotel fees: {ADVICE}."
     if r.get("note"):
@@ -451,7 +470,7 @@ def _run(argv):
         line += f" | {r['link']}"
     err = _record(path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "price": r["price"], "currency": cur,
                          "source": r["source"], "seller": r.get("seller"), "hotel": r.get("hotel"),
-                         "paid": a.paid})
+                         "terms": _terms(r), "paid": a.paid})
     if err:
         line += f" (HISTORY NOT WRITTEN: {err})"
     if a.json:

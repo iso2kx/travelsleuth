@@ -164,6 +164,21 @@ GOOGLE_NO_CONSENT = ("SOCS", "CAE=")
 
 
 # ---- text helpers -----------------------------------------------------------
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def clean(v):
+    """Website data without control characters: in a hotel name or a review they could move the terminal's
+    cursor, change what it shows, or turn text round. Works on str, list and dict."""
+    if isinstance(v, str):
+        return _CONTROL.sub("", v)
+    if isinstance(v, list):
+        return [clean(x) for x in v]
+    if isinstance(v, dict):
+        return {k: clean(x) for k, x in v.items()}
+    return v
+
+
 def fold(s):
     """Lower case without accents ('Hôtel Méridien' -> 'hotel meridien'). Cached: hotel/flight name
     matching folds the same handful of names thousands of times."""

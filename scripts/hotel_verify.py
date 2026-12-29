@@ -30,7 +30,7 @@ OUTPUT
 import json, urllib.request, socket, base64, os, struct, time, urllib.parse, re, sys, argparse, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (InputError, cache_get, cache_set, check_dates, check_party, fold,  # noqa: E402
+from _common import (InputError, cache_get, cache_set, clean, check_dates, check_party, fold,  # noqa: E402
                      normalize_currency, parse_amount, run_cli)
 import transport  # noqa: E402
 
@@ -232,6 +232,14 @@ _NO_RESULTS = re.compile(r"\b(?:0|no)\s+(?:exact\s+|available\s+)?(?:properties|
                          r"|could(?:n['\u2019]t| not) find any", re.I)
 
 
+_ASKS_HUMAN = "asks for a human check"
+
+
+def is_block(err):
+    """Whether a site's error is its human check: the caller must not ask the site again then."""
+    return _ASKS_HUMAN in (err or "")
+
+
 def _page(cdp):
     """(host, title, text) of the page that the tab shows; empty strings when it cannot be read."""
     v = _ev(cdp, "JSON.stringify([location.hostname,document.title,(document.body||{}).innerText||''])")
@@ -247,7 +255,7 @@ def _blocked(cdp):
     answers such a check."""
     host, title, text = _page(cdp)
     if host.startswith("verify.") or _CHALLENGE.search(title) or (len(text) < 1500 and _CHALLENGE.search(text)):
-        return (f"{host or 'the site'} asks for a human check, which this tool does not answer. "
+        return (f"{host or 'the site'} {_ASKS_HUMAN}, which this tool does not answer. "
                 "Open the site in your own browser, or try again later")
     return None
 
@@ -1677,6 +1685,31 @@ _NOISE_WORDS = {
 }
 
 
+# Words that say what kind of place it is. The key above leaves them out, because sites add or drop them, but
+# "Central Suites", "Central House" and "Hotel Central" can be three places in one street.
+_KIND = {"apartment": "apartment", "apartments": "apartment", "apart": "apartment", "suite": "suite", "suites": "suite",
+         "inn": "inn", "resort": "resort", "guesthouse": "house", "house": "house", "residence": "residence",
+         "residences": "residence", "lodge": "lodge", "motel": "motel"}
+_SAME_BUILDING_KM = 0.1
+
+
+def _kinds(name):
+    return {_KIND[w] for w in re.findall(r"\w+", fold(name)) if w in _KIND}
+
+
+def _same_place(a, b):
+    """Two rows with one match_key are the same hotel. When the names give another kind of place, only
+    positions in the same building prove it: without them the rows stay apart."""
+    if _far_apart(a, b):
+        return False
+    if _kinds(a["name"]) == _kinds(b["name"]):
+        return True
+    if None in (a.get("lat"), a.get("lon"), b.get("lat"), b.get("lon")):
+        return False
+    d = _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+    return d is not None and d <= _SAME_BUILDING_KM
+
+
 def _norm_name(n, city=None):
     """Normalise a property name into an order-independent token set key, so the
     same hotel matches across merchants that name it differently, e.g.
@@ -1709,7 +1742,7 @@ def _normalise(raw, merchant, city, nights, currency=None):
     produce identical rows and downstream code stays merchant-agnostic.
     """
     out = []
-    for h in raw:
+    for h in clean(raw):
         p = h.get("price")
         # the API adapters send numbers; prices read from a page are text in the page's own format
         tot = p if isinstance(p, (int, float)) else parse_amount(p, currency)
@@ -1927,7 +1960,7 @@ def _group_offers(all_rows):
     groups = {}
     for r in all_rows:
         same_name = groups.setdefault(r["match_key"] or r["name"].lower(), [])
-        g = next((g for g in same_name if not any(_far_apart(r, x) for x in g)), None)
+        g = next((g for g in same_name if all(_same_place(r, x) for x in g)), None)
         if g is None:
             same_name.append([r])
         else:

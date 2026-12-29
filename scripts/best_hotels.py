@@ -7,8 +7,8 @@ the WHOLE stay for the whole party.
 
 Taxes: Wego and Trivago quote tax-included totals. Skiplagged's list price
 EXCLUDES tax (+21% on one Tokyo hotel, 2026-12-11), so its column says
-"+tax". --confirm N re-prices the N cheapest Skiplagged hotels room by room WITH
-tax (live, ~3 s each) and replaces the estimate with the real total.
+"+tax". --confirm N checks the rooms of the N cheapest hotels, from any
+source that has a room list (Wego, Skiplagged), and replaces the estimate with the real total WITH tax.
 
 CLI:
     python best_hotels.py Tokyo 2027-05-10 2027-05-13
@@ -277,7 +277,7 @@ def _main(argv):
     ap.add_argument("--near", help="lat,lon to search around (e.g. a station)")
     ap.add_argument("--private", action="store_true", default=None, help="skip dorm beds, capsules and pods")
     ap.add_argument("--sort", default="price", choices=["price", "score", "value", "distance"])
-    ap.add_argument("--confirm", type=int, default=3, help="re-price N cheapest Skiplagged hotels with tax (0 = off)")
+    ap.add_argument("--confirm", type=int, default=3, help="check the rooms of the N cheapest hotels live, with tax (Wego and Skiplagged; 0 = off)")
     ap.add_argument("--sources", help="comma list: wego,skiplagged,trivago")
     ap.add_argument("--top", type=int, default=15); ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -357,7 +357,7 @@ def _main(argv):
           "sell out. Check the room type, bed and cancellation rules on the booking page before paying.")
     print(H.FEE_NOTE)
     if any("skiplagged" in m["prices"] and m["notes"]["skiplagged"] == "excl. tax" for m in r["rows"][:a.top]):
-        print("'+tax' = Skiplagged list price before tax (about +10-25%); --confirm N re-prices N of them with tax.")
+        print("'+tax' = Skiplagged list price before tax (about +10-25%); --confirm N gets the total with tax for the N cheapest hotels.")
     return 0
 
 

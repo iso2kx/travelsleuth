@@ -66,7 +66,7 @@ TRIP_PAGE = 100      # Trip.com returns at most 100 reviews per call (tested 202
 TRIP_LOW = 6         # Trip.com: only reviews rated <= this count as complaints
 MAX_KM = 1.0         # Wego and Trip.com map points must be this close
 CACHE_TTL = 24 * 3600  # check() results are reused for this long
-CACHE_VER = 5        # bump when the shape or the matching rules of check() change
+CACHE_VER = 6        # bump when the shape or the matching rules of check() change
 NAME_ONLY = "name only, position not checked"
 FEW_REVIEWS = 20     # below this, "none found" is not a clean bill
 
@@ -150,7 +150,8 @@ def _city_words(city):
 
 def _words(s, city=""):
     cw = _city_words(city)
-    s = _AMENITY.sub(" ", _fold(s))
+    s = re.sub(r"['\u2019\u2018`\u00b4]s\b", "s", _fold(s))      # "King's Inn" = "Kings Inn"
+    s = _AMENITY.sub(" ", s)
     return {w for w in re.findall(r"\w+", s) if w not in _STOP and w not in cw}
 
 
@@ -224,10 +225,11 @@ def pick_wego(results, name, city, canon=None):
     return [(s, hid, n) for s, _, hid, n in out]
 
 
-def wego_find(name, city, canon=None, where=None, call=None):
+def wego_find(name, city, canon=None, where=None, call=None, in_city=None):
     """Hotel name + city -> (wego id, wego name, note). (None, None, why) when no Wego hotel passes the
     name rule, or when it is more than 1 km from the Trip.com map point `where` (lat, lng). The note
-    is NAME_ONLY when no position check ran (no Trip.com point, or Wego has no map point)."""
+    is NAME_ONLY when no position check ran (no Trip.com point, or Wego has no map point). Without
+    `where`, in_city(point) (see _in_city) still refuses a hotel in another city."""
     call = call or _wego().call
     r = call("places_find_location", {"query": f"{canon or name} {city}".strip(), "types": ["hotel"]})
     cands = pick_wego(r.get("results"), name, city, canon)
@@ -242,17 +244,22 @@ def wego_find(name, city, canon=None, where=None, call=None):
     cands = exact or cands
     far = []
     for s, hid, wname in cands[:2]:
-        if not where:
+        if not where and not in_city:
             return hid, wname, f"{NAME_ONLY} (no Trip.com map point)"
         loc = (call("hotels_get_details", {"hotelId": hid}).get("location") or {})
         if loc.get("lat") is None or loc.get("lng") is None:
             return hid, wname, f"{NAME_ONLY} (Wego has no map point)"
         p = (float(loc["lat"]), float(loc["lng"]))
+        if not where:
+            if in_city(p) is False:
+                far.append(f"'{wname}' is not in {city}")
+                continue
+            return hid, wname, f"{NAME_ONLY} (no Trip.com map point)"
         d = km(p, where)
         if d <= MAX_KM + _slack(p):
             return hid, wname, f"name match, {d:.2f} km from the Trip.com point"
         far.append(f"'{wname}' is {d:.1f} km")
-    return None, None, f"Wego {' and '.join(far)} from the Trip.com hotel: not the same"
+    return None, None, f"Wego: {' and '.join(far)}" + (" from the Trip.com hotel: not the same" if where else "")
 
 
 def wego_reviews(hotel_id, n=150, call=None):
@@ -350,14 +357,40 @@ def _trip_point(c):
     return None
 
 
-def trip_match(j, name, city):
+def _in_city(city):
+    """-> f(point): True or False, None when the city's position is not known. OpenStreetMap is asked once."""
+    area = []
+
+    def f(pt):
+        import geo
+        if not city or not pt:
+            return None
+        if not area:
+            try:
+                area.append(geo.city_area(city))
+            except geo.GeoUnavailable:
+                area.append(None)
+        return geo.in_city(area[0], *pt) if area[0] else None
+    return f
+
+
+def _names_city(sub, city):
+    """Whether Trip.com's address line names the city (its first part: "Lisbon" of "Lisbon, Portugal")."""
+    want = set(re.findall(r"\w+", _fold(city.split(",")[0])))
+    have = set(re.findall(r"\w+", sub))
+    return want <= have or bool((_city_words(city.split(",")[0]) - want) & have)
+
+
+def trip_match(j, name, city, in_city=None):
     """getHotelKeywords answer -> {"hit": (id, name, point) or None, "why": text when no hit}.
     A Trip.com hotel passes only when it has every distinctive word of the query and its other words
     are generic (hotel, casino, spa, centro...). When several pass, only one whose words are exactly the
-    query's words may win; otherwise it refuses (two 'Circus Circus ...' hotels: the name is ambiguous)."""
+    query's words may win; otherwise it refuses (two 'Circus Circus ...' hotels: the name is ambiguous).
+    A hotel in another city never passes. in_city(point) decides (see _in_city); when it does not know, the
+    city in Trip.com's address line decides."""
     ks = ((j.get("data") or {}).get("mainKeywordList") or {}).get("keywords") or []
     q, qd = _words(name, city), _distinct(name, city)
-    passing, offered, longer = [], [], []
+    passing, offered, longer, elsewhere = [], [], [], []
     for i, k in enumerate(ks[:10]):
         c = (k.get("keyword") or {}).get("keywordContentInfo") or {}
         if c.get("tripType") != "H" or c.get("keywordId") is None:
@@ -374,9 +407,18 @@ def trip_match(j, name, city):
         if not ok:
             continue
         sub = _fold(" ".join(str(d.get("value") or "") for d in c.get("displayTexts") or []))
-        in_city = bool(city) and all(w in sub for w in re.findall(r"\w+", _fold(city)))
-        passing.append({"exact": t == q, "in_city": in_city, "i": i, "id": int(c["keywordId"]), "name": kw,
-                        "pt": _trip_point(c)})
+        pt = _trip_point(c)
+        here = in_city(pt) if in_city else None
+        if here is None and city and sub.strip():
+            here = _names_city(sub, city)
+        if here is False:
+            elsewhere.append(f"'{kw}' ({', '.join(str(d.get('value')) for d in c['displayTexts'] if d.get('value'))})"
+                             if sub.strip() else f"'{kw}'")
+            continue
+        passing.append({"exact": t == q, "in_city": bool(here), "i": i, "id": int(c["keywordId"]), "name": kw, "pt": pt})
+    if not passing and elsewhere:
+        return {"hit": None, "ambiguous": False,
+                "why": f"Trip.com has this name only outside {city}: " + ", ".join(elsewhere[:3])}
     if not passing:
         if longer:
             amb = len(longer) > 1
@@ -401,14 +443,22 @@ def parse_trip_keywords(j, name, city):
     return trip_match(j, name, city)["hit"] or (None, None, None)
 
 
+def _answered(j):
+    """The reply, when it holds data. A refusal has none: it must not read as "no hotel with this name" or
+    "no reviews", and check() must not keep it for 24 h."""
+    if not isinstance(j, dict) or not isinstance(j.get("data"), dict):
+        raise RuntimeError("Trip.com did not answer the question (a block or a site change)")
+    return j
+
+
 def _trip_keywords(name, city):
-    return _trip_post("34951/getHotelKeywords", {"queryInfo": {"keyword": f"{name} {city}".strip(),
-                                                               "actionType": "destination"}, "head": _HEAD})
+    return _answered(_trip_post("34951/getHotelKeywords", {"queryInfo": {"keyword": f"{name} {city}".strip(),
+                                                                         "actionType": "destination"}, "head": _HEAD}))
 
 
 def tripcom_find(name, city):
     """Hotel name + city -> (Trip.com hotel id, Trip.com name, (lat, lng) or None)."""
-    return parse_trip_keywords(_trip_keywords(name, city), name, city)
+    return trip_match(_trip_keywords(name, city), name, city, _in_city(city))["hit"] or (None, None, None)
 
 
 def _comments(trip_id, stat, size=TRIP_PAGE):
@@ -421,7 +471,7 @@ def _comments(trip_id, stat, size=TRIP_PAGE):
                             "roomQuantity": 1, "location": {"geo": {"cityID": 0}}, "extra": {},
                             "filterInfoList": []},
             "head": _HEAD}
-    return _trip_post("34308/getHotelCommentInfo", body).get("data") or {}
+    return _answered(_trip_post("34308/getHotelCommentInfo", body))["data"]
 
 
 def _comment_list(data):
@@ -547,13 +597,14 @@ def check(name, city, *, n_reviews=150, photos=False, reviews=True, cache=True, 
 def _check(name, city, *, n_reviews=150, photos=False, reviews=True, trip_kw=None, wcall=None, tcomments=None):
     """check() without the cache -> (result, True when a network error happened). trip_kw, wcall and
     tcomments replace the network calls in tests."""
+    in_city = None if trip_kw else _in_city(city)
     trip_kw = trip_kw or _trip_keywords
     tcomments = tcomments or _comments
     out = {"name": name, "city": city}
     transient = False
     tid = tname = where = None
     try:
-        m = trip_match(trip_kw(name, city), name, city)
+        m = trip_match(trip_kw(name, city), name, city, in_city)
         if m["hit"]:
             tid, tname, where = m["hit"]
             out.update(tripcom_id=tid, tripcom_name=tname, tripcom_match=NAME_ONLY)
@@ -572,7 +623,7 @@ def _check(name, city, *, n_reviews=150, photos=False, reviews=True, trip_kw=Non
     newest = None
     if reviews:
         try:
-            wid, wname, note = wego_find(name, city, canon=tname, where=where, call=wcall)
+            wid, wname, note = wego_find(name, city, canon=tname, where=where, call=wcall, in_city=in_city)
             if wid:
                 revs = wego_reviews(wid, n_reviews, call=wcall)
                 out.update(wego_id=wid, wego_name=wname, match=note)

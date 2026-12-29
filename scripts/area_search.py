@@ -58,11 +58,12 @@ def _near(source, rows, lat, lon, km):
     return out
 
 
-def resolve_place(city, keyword, near=None, port=None, currency="USD"):
+def resolve_place(city, keyword, near=None, port=None, currency="USD", tripcom=True):
     """Keyword/city (or an explicit lat,lon) -> {name, lat, lon}.
 
     OpenStreetMap Nominatim is canonical (cached, rate-limited); Trip.com's keyword service is
-    the fallback for places OSM cannot find.
+    the fallback for places OSM cannot find. tripcom=False: the caller does not search Trip.com, so do not
+    ask it (and start a browser) for the place either.
     """
     if near is not None:
         return {"name": keyword, "lat": float(near[0]), "lon": float(near[1]), "source": "coords"}
@@ -73,6 +74,8 @@ def resolve_place(city, keyword, near=None, port=None, currency="USD"):
         p, why = None, str(e)
     if p:
         return p
+    if not tripcom:
+        raise RuntimeError(f"{why}. Check the spelling, or give the position with --near LAT,LON")
     TV.CUR = currency
     try:
         TV.PORT = HV._port(port)
@@ -137,7 +140,7 @@ def _source_agoda(city, keyword, ci, co, poi, *, currency, adults, children, chi
     try:
         nights = check_dates(ci, co, hotel=True)
         rows, err, _url = HV._scrape_merchant("agoda", city, ci, co, currency, adults, rooms, children, "",
-                                              nights, port, False)
+                                              nights, port, False, children_ages=children_ages)
     except Exception as e:
         return [], f"{type(e).__name__}: {e}"
     return _near("agoda", rows, poi["lat"], poi["lon"], km), err
@@ -147,7 +150,7 @@ def _source_booking(city, keyword, ci, co, poi, *, currency, adults, children, c
     try:
         nights = check_dates(ci, co, hotel=True)
         rows, err, _url = HV._scrape_merchant("booking", city, ci, co, currency, adults, rooms, children, "",
-                                              nights, port, False)
+                                              nights, port, False, children_ages=children_ages)
         # Booking search cards have no coordinates; read them from the property pages.
         cand = [r for r in rows if r.get("url")][:max(12, int(limit))]
 
@@ -165,7 +168,8 @@ def _source_tripcom(city, keyword, ci, co, poi, *, currency, adults, children, c
     try:
         TV.CUR = currency
         TV.PORT = port
-        res = TV.area_rows(city, keyword, ci, co, max_pages=pages, max_km=km, poi=poi)
+        res = TV.area_rows(city, keyword, ci, co, max_pages=pages, max_km=km, poi=poi, adults=adults, rooms=rooms,
+                           children=children, children_ages=children_ages, private_only=False, min_score=None)
     except Exception as e:
         return [], f"{type(e).__name__}: {e}"
     out = []
@@ -202,6 +206,7 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
     children_ages = children_ages if children_ages is not None else st["children_ages"]
     rooms = st["rooms"] if rooms is None else rooms
     check_party(adults, children, rooms)
+    children_ages = H.ages_for(children, children_ages)
     if isinstance(sources, str):
         sources = sources.split(",")
     srcs = [s.strip().lower() for s in (sources or DEFAULT_SOURCES)]
@@ -215,7 +220,7 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
         raise InputError(f"top must be 1 or more, got {top}")
     if any(s in _BROWSER_SOURCES for s in srcs):
         port = HV._port(port)
-    poi = resolve_place(city, keyword, near=near, port=port, currency=currency)
+    poi = resolve_place(city, keyword, near=near, port=port, currency=currency, tripcom="tripcom" in srcs)
     if any(s in _BROWSER_SOURCES for s in srcs) and port is None:
         port = HV._port(None)
     results = {}

@@ -18,7 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from _common import GOOGLE_NO_CONSENT, backoff, cache_get, cache_set, pace_fault, pace_ok, throttle
+from _common import GOOGLE_NO_CONSENT, backoff, cache_get, cache_set, clean, pace_fault, pace_ok, throttle
 from provider_api import ProviderError
 
 UA = "travelsleuth/2.1 (https://github.com/iso2kx/travelsleuth)"
@@ -158,4 +158,4 @@ def request_text(url: str, *, policy: HttpPolicy | None = None, method: str = "G
 
 
 def request_json(url: str, *, policy: HttpPolicy | None = None, **kw) -> Any:
-    return json.loads(request_text(url, policy=policy, **kw))
+    return clean(json.loads(request_text(url, policy=policy, **kw)))

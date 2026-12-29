@@ -79,7 +79,7 @@ import sys, os, re, time, base64, json, threading
 from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (InputError, backoff, cache_get, cache_set, check_dates, normalize_currency,  # noqa: E402
+from _common import (InputError, backoff, cache_get, cache_set, check_dates, clean, normalize_currency,  # noqa: E402
                      pace_fault, pace_ok, parse_amount, run_cli, throttle)
 import transport  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
@@ -198,6 +198,23 @@ _CUR_RE = (r"(?:[€£$¥₹₩฿₫₱₪₺]|(?<![A-Za-z])(?:USD|EUR|GBP|SGD|
            r"COP|PEN|UYU|CRC|DOP|RM|Rp)\s?)\s*([0-9][0-9,.]*)")
 
 
+# What a price sign can mean. "$" is left open: Google writes a local dollar as "$" too.
+_SIGN = {"€": {"EUR"}, "£": {"GBP", "EGP"}, "₹": {"INR"}, "₩": {"KRW"}, "฿": {"THB"}, "₫": {"VND"}, "₱": {"PHP"}, "₪": {"ILS"},
+         "₺": {"TRY"}, "¥": {"JPY", "CNY"}, "RM": {"MYR"}, "RP": {"IDR"}}
+_NOT_DOLLAR = {c for s in _SIGN.values() for c in s} | {"CHF", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "RON", "AED", "SAR", "ZAR"}
+
+
+def other_currency(text, currency):
+    """The sign or code of the first price in `text` when it cannot be `currency`, else None."""
+    m = re.search(_CUR_RE, text)
+    if not m:
+        return None
+    sign = text[m.start():m.start(1)].strip().upper()
+    if sign == "$":
+        return sign if currency in _NOT_DOLLAR else None
+    return sign if currency not in _SIGN.get(sign, {sign}) else None
+
+
 def _price(text, currency=None):
     """Digits matched by _CUR_RE -> float via the one shared parser (handles '1,345', '1.333,50',
     three-decimal currencies). The page is requested in English, but formats vary by currency."""
@@ -266,16 +283,21 @@ def parse_cards(html, nights, currency):
     from selectolax.lexbor import LexborHTMLParser
     data = _page_data(html, nights, currency)
     floor = _MIN_PER_NIGHT.get(currency, _MIN_PER_NIGHT_DEFAULT) * nights
-    rows = []
+    rows, wrong = [], None
     for c in LexborHTMLParser(html).css("div.uaTTDe"):
         nm = c.css_first("h2.BgYkof") or c.css_first("h2")
-        nm = nm.text(strip=True) if nm else None
+        nm = clean(nm.text(strip=True)) if nm else None
         if not nm or any(j in nm.lower() for j in JUNK):
             continue
         # the separator matters: without it "€42" + "38% less than usual" reads as €4238
         txt = c.text(separator=" ", strip=True)
         nmatch = re.search(r"(\d+)\s*night", txt)  # sanity: is the card for our night count?
-        price = stay_total(txt.replace(nm, " ", 1), nights, currency)  # without the name: it can hold "PEN 2" or "$1"
+        priced = txt.replace(nm, " ", 1)  # without the name: it can hold "PEN 2" or "$1"
+        other = other_currency(priced, currency)
+        if other:  # never label a dollar price as euros
+            wrong = other
+            continue
+        price = stay_total(priced, nights, currency)
         if price is None or price < floor:  # currency-aware floor per night, NOT a flat `< 10`
             continue
         rating = None
@@ -302,6 +324,8 @@ def parse_cards(html, nights, currency):
                      "nights_on_card": int(nmatch.group(1)) if nmatch else None,
                      "url": url, "merchant": None, "offers": None,
                      "merchant_status": "not_requested"})
+    if wrong and not rows:
+        raise RuntimeError(f"Google Hotels answered with prices in {wrong}, not in {currency}: not used")
     return rows
 
 
@@ -479,7 +503,7 @@ def run(location, checkin, checkout, adults=1, limit=8, currency="USD", tries=4,
         throttle()  # process-wide pacing; Google returns empty on rapid-fire
         try:
             res = fetch({"ts": ts, "hl": "en", "curr": currency}, location)
-        except (InputError, Refused):
+        except (InputError, Refused, ModuleNotFoundError):  # asking again does not help
             raise
         except OtherPage as e:  # not a fault: a new session can get the page that this tool reads
             transport.new_primp_client()
@@ -752,6 +776,10 @@ def main(argv):
     common = dict(adults=adults, limit=limit, currency=currency, children_ages=ages,
                   cache_ttl=cache_ttl, merchants=show_merchants, max_workers=workers)
 
+    def _code(found):
+        """0 = a price, 2 = no price and a search failed, 1 = no price."""
+        return 0 if any(r["lowest"] for r in found) else 2 if any(r["error"] for r in found) else 1
+
     # ---- multi-city sweep ----------------------------------------------------
     if cities_raw:
         cities = [c for c in cities_raw.split(",") if c.strip()]
@@ -765,7 +793,7 @@ def main(argv):
         if as_json:
             import json
             print(json.dumps(payload, indent=2, ensure_ascii=False))
-            return 0
+            return _code(results)
         for r in results:
             if r["error"]:
                 print(f"=== {r['city']}: ERROR {r['error']}")
@@ -775,7 +803,7 @@ def main(argv):
             for h in r["hotels"]:
                 for line in _fmt_hotel(h, r["nights"], currency, show_merchants, show_links):
                     print(line)
-        return 0
+        return _code(results)
 
     # ---- flexible dates ------------------------------------------------------
     if has_flex:
@@ -789,7 +817,7 @@ def main(argv):
         if as_json:
             import json
             print(json.dumps(payload, indent=2, ensure_ascii=False))
-            return 0
+            return _code(scans)
         print(f"=== {location}  flexible +/-{flex_span}d  ({currency}) — cheapest first ===")
         for s in scans:
             tag = "  <-- original" if s["offset_days"] == 0 else ""
@@ -802,7 +830,7 @@ def main(argv):
             for h in best["hotels"]:
                 for line in _fmt_hotel(h, best["nights"], currency, show_merchants, show_links):
                     print(line)
-        return 0
+        return _code(scans)
 
     # ---- single city ---------------------------------------------------------
     nights, lowest, hotels = run(location, checkin, checkout, **common)

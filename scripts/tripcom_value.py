@@ -18,7 +18,7 @@ import argparse, json, os, re, shutil, subprocess, sys, time, urllib.parse, urll
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hotel_verify as hv  # noqa: E402
-from _common import InputError, check_dates, parse_amount, run_cli  # noqa: E402
+from _common import InputError, check_dates, clean, parse_amount, run_cli  # noqa: E402
 from settings import user_path  # noqa: E402
 import transport  # noqa: E402
 
@@ -88,7 +88,10 @@ def resolve_poi(keyword, city=None):
                     "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-XX", "currency": "USD", "isSSR": False}}
             js = ("(async()=>{const r=await fetch('/restapi/soa2/34951/getHotelKeywords',{method:'POST',credentials:'include',"
                   "headers:{'content-type':'application/json'},body:" + json.dumps(json.dumps(body)) + "});return JSON.stringify(await r.json())})()")
-            ks = (((json.loads(_ev(cdp, js)).get("data") or {}).get("mainKeywordList") or {}).get("keywords")) or []
+            raw = _ev(cdp, js)
+            if not isinstance(raw, str):  # the puzzle page is not the JSON that the tool asked for
+                raise RuntimeError(hv._blocked(cdp) or "Trip.com's place search gave no answer that the tool can read")
+            ks = (((json.loads(raw).get("data") or {}).get("mainKeywordList") or {}).get("keywords")) or []
             for k in ks:
                 c = (k.get("keyword") or {}).get("keywordContentInfo") or {}
                 g = next((x for x in c.get("coordinateItemList") or [] if x.get("coordinateType") == "NORMAL"), {})
@@ -116,7 +119,8 @@ def resolve_poi(keyword, city=None):
     return hits[0][1:]
 
 
-def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None):
+def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None, adults=1, rooms=1, children=0,
+              children_ages=(), private_only=True, min_score=8):
     """Hotels near a POI, with a country-independent fallback.
 
     Trip.com's own POI filter (`50~<id>*50*<lat|lon|name|id|2>`) returns hotels in China but
@@ -134,8 +138,8 @@ def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None):
     rows, err, url = [], None, ""
     def clean(rs):
         # Trip.com's 'private' list filter still lets dorm beds through (a hostel quad dorm, Oct 2026)
-        rs = [r for r in rs if r.get("lat") and r.get("room_type") != "dorm"
-              and not hv.DORM.search((r.get("room_name") or "") + " " + (r.get("unit") or ""))]
+        rs = [r for r in rs if r.get("lat") and not (private_only and (r.get("room_type") == "dorm"
+              or hv.DORM.search((r.get("room_name") or "") + " " + (r.get("unit") or ""))))]
         return filter_near(rs, lat, lon, max_km)
 
     def try_scrape(extra_filter):
@@ -143,8 +147,8 @@ def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None):
         if extra_filter:
             hv._tripcom_list_filters = lambda *a, **k: orig(*a, **k) + extra_filter
         try:
-            return hv._tripcom_scrape(city, ci, co, CUR, 1, 1, 0, nights, PORT,
-                                      private_only=True, min_score=8, max_pages=max_pages)
+            return hv._tripcom_scrape(city, ci, co, CUR, adults, rooms, children, nights, PORT, children_ages=children_ages,
+                                      private_only=private_only, min_score=min_score, max_pages=max_pages)
         finally:
             hv._tripcom_list_filters = orig
 
@@ -154,12 +158,12 @@ def area_rows(city, keyword, ci, co, max_pages=10, max_km=2.0, poi=None):
         val = urllib.parse.quote(f"{lat}|{lon}|{name}|{pid}|2")
         rows, err, url = try_scrape(f",50~{pid}*50*{val}")
         rows = clean(rows)
-    if pid and not rows:
+    if pid and not rows and not hv.is_block(err):
         # International zone/landmark scope captured from Trip.com's own UI (Times Square, NYC):
         # 50~8~<id>*8*<id>~lat~lon~1. Works for zones/landmarks, not every station.
         rows, err, url = try_scrape(f",50~8~{pid}*8*{pid}~{lat}~{lon}~1")
         rows = clean(rows)
-    if not rows:
+    if not rows and not hv.is_block(err):  # after a human check, do not ask Trip.com again
         fallback = True
         rows, err, url = try_scrape(None)
         rows = clean(rows)
@@ -179,7 +183,7 @@ def area(city, keyword, ci, co, top, max_pages, max_km=2.0):
         print(f"{CUR} {r['total']:>5} | {r.get('score')}/{r.get('review_count') or 0:>5} | cln {(r.get('subscores') or {}).get('Cleanliness')}"
               f" | {r.get('km', 0):4.1f}km | cxl {'Y' if r.get('free_cancellation') else 'n'}"
               f" | id {hid} | {r['name'][:48]} | {(r.get('room_name') or r.get('unit') or '')[:32]}")
-    return rows
+    return rows, err
 
 
 # ---------- inspect ----------
@@ -290,7 +294,10 @@ def inspect(hid, ci, co, photos):
         for y in range(0, 12000, 1500):
             _ev(cdp, f"window.scrollTo(0,{y})"); time.sleep(0.8)
         time.sleep(2)
-        text = _ev(cdp, "document.body.innerText") or ""
+        text = clean(_ev(cdp, "document.body.innerText") or "")
+        blocked = hv._blocked(cdp)
+        if blocked:
+            raise RuntimeError(blocked)
         title = (_ev(cdp, "document.title") or "").split(" - ")[0]
         d = parse_page(text)
         d["grid"] = photo_grid(hid, _album_bases(cdp)) if photos else None
@@ -366,15 +373,17 @@ def main(argv):
     if x.cmd == "selftest":
         selftest()
     elif x.cmd == "area":
-        rows = area(x.city, x.keyword, x.checkin, x.checkout, x.top, x.pages, max_km=x.km)
+        rows, err = area(x.city, x.keyword, x.checkin, x.checkout, x.top, x.pages, max_km=x.km)
         if x.json:
             json.dump(rows, open(x.json, "w", encoding="utf-8"), ensure_ascii=False)
+        return 0 if rows else 2 if err else 1
     else:
         res = []
         for hid in x.ids:
             d = inspect(hid, x.checkin, x.checkout, x.photos); show(d); res.append(d)
         if x.json:
             json.dump(res, open(x.json, "w", encoding="utf-8"), ensure_ascii=False)
+        return 0 if any(d["rooms"] for d in res) else 2  # no rooms read: sold out, or the page did not load
 
 
 if __name__ == "__main__":

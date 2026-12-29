@@ -391,7 +391,7 @@ def main(argv=None):
     if a.dealbreakers or a.guest_photos:
         err = too_many(a.top, True, a.force)          # refuse before any network call
         if err:
-            sys.exit(err)
+            raise InputError(err)
     cur = S.cur(a.currency)
     country = (S.get("country") or "US").upper()
     check_dates(a.arrival, a.departure, hotel=True)
@@ -538,8 +538,8 @@ def _selftest():
     try:
         main(["Lisbon", "2027-04-14", "2027-04-17", "--dealbreakers"])           # exits before any network call
         raise AssertionError("main() should refuse --top 8 with --dealbreakers")
-    except SystemExit as e:
-        assert "--force" in str(e.code), e.code
+    except InputError as e:
+        assert "--force" in str(e), e
     print("ALL TESTS PASSED")
 
 

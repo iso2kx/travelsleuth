@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import throttle  # noqa: E402
+from _common import clean, throttle  # noqa: E402
 from provider_api import ProviderError  # noqa: E402
 
 PROTO = "2025-03-26"
@@ -107,10 +107,10 @@ class McpClient:
             raise McpError(f"{tool}: {str(res.get('content'))[:300]}")
         sc = res.get("structuredContent")
         if sc is not None:
-            return sc
+            return clean(sc)
         for c in res.get("content") or []:
             try:
-                return json.loads(c.get("text", ""))
+                return clean(json.loads(c.get("text", "")))
             except ValueError:
                 continue
         raise McpError(f"{tool}: no structured result (shape changed?)")

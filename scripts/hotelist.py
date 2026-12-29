@@ -37,10 +37,12 @@ def call(tool, args):
     except ValueError:
         raise RuntimeError("hotelist did not answer with JSON") from None
     if "error" in d or "result" not in d:
-        sys.exit(f"hotelist error: {d.get('error', 'no result in the answer')}")
+        raise RuntimeError(f"hotelist error: {d.get('error', 'no result in the answer')}")
     text = d["result"]["content"][0]["text"]
     if d["result"].get("isError"):  # e.g. 'Hotel not found' for a slug without its -<id> suffix
-        sys.exit(f"hotelist: {text}")
+        if "not found" in text.lower():
+            sys.exit(f"hotelist: {text}")  # exit 1: the search was complete
+        raise RuntimeError(f"hotelist: {text}")
     return json.loads(text)
 
 
