@@ -14,7 +14,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import run_cli  # noqa: E402
+from _common import INSTALL, PY, run_cli  # noqa: E402
 
 # (command, module, function, summary)
 GROUPS = [
@@ -56,7 +56,7 @@ _BY_NAME = {cmd: (mod, attr) for _, cmds in GROUPS for cmd, mod, attr, _ in cmds
 
 def _help_text():
     lines = ["travelsleuth - hotels and flights from the command line", "",
-             "usage: python3 scripts/travelsleuth.py <command> [args...]", ""]
+             f"usage: {PY} scripts/travelsleuth.py <command> [args...]", ""]
     for title, cmds in GROUPS:
         lines.append(f"{title}:")
         width = max(len(c) for c, _, _, _ in cmds)
@@ -79,8 +79,7 @@ def _main(argv):
     try:
         mod = importlib.import_module(mod_name)
     except ImportError as e:
-        print(f"error: {cmd} needs a package that is not installed ({e}). "
-              "Run: python3 -m pip install -r requirements.txt", file=sys.stderr)
+        print(f"error: {cmd} cannot start: {e}" + ("" if INSTALL in str(e) else f". Run: {INSTALL}"), file=sys.stderr)
         return 2
     return run_cli(getattr(mod, attr), rest)
 

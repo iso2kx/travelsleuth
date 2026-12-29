@@ -30,6 +30,7 @@ from _common import InputError, airports, check_dates, run_cli  # noqa: E402
 
 REGIONS = ("anywhere", "europe", "southern_europe", "asia", "africa", "north_america", "south_america", "oceania")
 
+_CHILD = "FTP_EXPLORE_CHILD"  # set for the run inside the fli 0.11 environment
 _VENV_PY = "Scripts/python.exe" if os.name == "nt" else "bin/python"
 _CANDIDATES = ["~/.venvs/fli-0.11/" + _VENV_PY]
 NEW_PY = os.path.expanduser(os.environ.get("FLI_NEW_PY") or next(
@@ -76,10 +77,14 @@ def _main(argv):
     if len(airports(a.origin)) != 1:
         raise InputError("explore.py takes one origin airport (e.g. LHR), not a city code or a list")
     if not _has_explore():
+        if os.environ.get(_CHILD):  # this is already the other environment: do not start it again and again
+            print(f"EXPLORE UNAVAILABLE: {sys.executable} has no fli 0.11. Run: uv pip install --python "
+                  f"{sys.executable} flights==0.11.1", file=sys.stderr if a.json else sys.stdout)
+            return 2
         if not os.path.exists(NEW_PY):
             print(f"EXPLORE UNAVAILABLE: no fli>=0.11 venv at {NEW_PY} (see this file's header). "
                   "Use discover.py instead.", file=sys.stderr if a.json else sys.stdout); return 2
-        env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8"}
+        env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8", _CHILD: "1"}
         return subprocess.call([NEW_PY, os.path.abspath(__file__), *argv], env=env)
     try:
         rows, total = run(a.origin, a.date, a.ret, region=a.region, currency=a.currency,

@@ -27,7 +27,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import InputError, check_party, run_cli  # noqa: E402
+from _common import PY, InputError, check_party, run_cli  # noqa: E402
 
 DEFAULTS = {
     # money and market
@@ -233,7 +233,7 @@ def load(quiet=False):
     s["_source"] = src
     if warn:
         print(f"travelsleuth: no settings file; using {s['currency']}, country {s['country']}, "
-              f"{s['adults']} adult(s), {s['cabin']}. Save yours once: python3 scripts/settings.py init "
+              f"{s['adults']} adult(s), {s['cabin']}. Save yours once: {PY} scripts/settings.py init "
               "(or settings.py set currency EUR).", file=sys.stderr)
     _cache["s"] = s
     return s

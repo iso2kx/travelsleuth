@@ -2,7 +2,7 @@
 """cache.py - inspect or clear travelsleuth's on-disk response cache.
 
 The cache stores flight/hotel/search answers so repeated runs are fast and do not
-spend rate limits. Entries are plain JSON files in the temp folder.
+spend rate limits. Entries are plain JSON files in ~/.cache/travelsleuth/responses.
 
     python3 scripts/cache.py stats [--json]
     python3 scripts/cache.py list [--json] [--limit 20]

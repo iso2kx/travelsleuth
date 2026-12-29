@@ -21,9 +21,9 @@ CLI:
     python split_tickets.py LHR BKK 2027-01-12 2027-01-19 --currency GBP   # mixed one-ways
 Flags: --hubs N (auto hubs, default 3, max 5) · --min-connection H (default 3.0)
        --max-connection H (default 24; longer = a stopover, 0 = no cap)
-       --leg-stops nonstop|1 (default nonstop) · --overnight (also try hub->dest day+1)
+       --leg-stops nonstop|1 (default nonstop) · --overnight (also try hub->dest on the day after landing)
        --top N · --json
-Cost: 2 searches per hub (3 with --overnight) + 1 packaged baseline. More than 3 hubs
+Cost: 2 searches per hub (up to 4 when flights land a day later or with --overnight) + 1 packaged baseline. More than 3 hubs
 takes over a minute: each live call is throttled to ~3.5 s.
 """
 import json
@@ -33,7 +33,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import normalize_currency, SearchBackendError, InputError, airports, check_dates, run_cli  # noqa: E402
+from _common import normalize_currency, SearchBackendError, InputError, airports, check_dates, require, run_cli  # noqa: E402
+require("fli")
 from flight_prices import fares, _hm  # noqa: E402
 
 SELF_TRANSFER_WARNING = (
@@ -93,7 +94,10 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
     dep_set, arr_set = set(_codes(dep)), set(_codes(arr))
     baseline = base[0] if base else None
     if via:
-        cands, src = [c.strip().upper() for c in via.split(",") if c.strip()], "user"
+        # a city code (LON) is one hub with several airports; both flights must use the same airport
+        cands, src = [",".join(a for a in airports(c) if a not in dep_set | arr_set)
+                      for c in via.split(",") if c.strip()], "user"
+        cands = [c for i, c in enumerate(cands) if c and c not in cands[:i]]
     else:
         # Google's packaged layovers miss low-cost-only hubs (BKI, KIX on 2026-12-11), so
         # interleave the hubs of Skiplagged's cheapest self-transfer itineraries.
@@ -125,7 +129,12 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
         if not first:
             rejected["no_first_leg"] += 1
             continue
-        days = [date] + ([(d0 + timedelta(days=1)).strftime("%Y-%m-%d")] if (overnight or hub in sk_set) else [])
+        # The second ticket is for the day on which the first flight lands (a long flight lands a day later),
+        # and with overnight for the day after that too.
+        lands = {t.date() for t in (_dt(a.get("arr_iso")) for a in first[:LEG_TOP * 2]) if t} or {d0.date()}
+        if overnight or hub in sk_set:
+            lands |= {d + timedelta(days=1) for d in lands}
+        days = [d.isoformat() for d in sorted(lands)[:3]]
         seconds = []
         for d in days:
             # A Skiplagged hub can sit before a connecting ticket (KUL then MCT to LHR), so allow 1 stop after it.
@@ -135,12 +144,13 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
                 legs_err[f"{hub}-{arr} {d}"] = e2
             seconds += [(d, r) for r in rows[:LEG_TOP * 2]]
         for a in first[:LEG_TOP * 2]:
-            if a.get("arrival_code") != hub:
+            at = a.get("arrival_code")
+            if at not in hub.split(","):
                 rejected["airport_mismatch"] += 1
                 continue
             t_arr = _dt(a.get("arr_iso"))
             for d, b in seconds:
-                if b.get("departure_code") != hub:
+                if b.get("departure_code") != at:
                     rejected["airport_mismatch"] += 1
                     continue
                 t_dep = _dt(b.get("dep_iso"))
@@ -160,11 +170,11 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
                 total = round(a["price"] + b["price"], 2)
                 trip_min = int((_dt(b["arr_iso"]) - _dt(a["dep_iso"])).total_seconds() // 60) \
                     if b.get("arr_iso") and a.get("dep_iso") else None  # local clocks: approx
-                found.append({"kind": "hub", "hub": hub, "total": total,
+                found.append({"kind": "hub", "hub": at, "total": total,
                               "connection_min": gap,
                               "overnight_at_hub": t_dep.date() != t_arr.date(),
-                              "parts": [_part("first_leg", a, dep, hub, date),
-                                        _part("second_leg", b, hub, arr, d)],
+                              "parts": [_part("first_leg", a, dep, at, date),
+                                        _part("second_leg", b, at, arr, d)],
                               "approx_elapsed_local_min": trip_min})
     # keep the best pairing per (hub, first flight) so one cheap leg doesn't flood the list
     best = {}
@@ -182,7 +192,13 @@ def split_hub(dep, arr, date, *, currency=None, via=None, hubs=3, min_conn_h=3.0
             "itineraries": ranked, "warning": SELF_TRANSFER_WARNING}
 
 
-def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None, party=None):
+def _can_turn_round(a, b, min_conn_h):
+    """The return flight b leaves at least min_conn_h hours after the outbound flight a has landed."""
+    land, leave = _dt(a.get("arr_iso")), _dt(b.get("dep_iso"))
+    return land is None or leave is None or leave - land >= timedelta(hours=min_conn_h)
+
+
+def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None, party=None, min_conn_h=3.0):
     currency = _cur(currency)
     party = party or {}
     pkg, pe = _safe_fares(dep, arr, date, ret=ret, currency=currency, max_hours=max_hours, **party)
@@ -190,7 +206,7 @@ def split_mixed(dep, arr, date, ret, *, currency=None, top=5, max_hours=None, pa
     back, be = _safe_fares(arr, dep, ret, currency=currency, max_hours=max_hours, **party)
     combos = []
     for a in out[:LEG_TOP]:
-        for b in back[:LEG_TOP]:
+        for b in [b for b in back if _can_turn_round(a, b, min_conn_h)][:LEG_TOP]:
             combos.append({"kind": "mixed_one_ways", "total": round(a["price"] + b["price"], 2),
                            "parts": [_part("outbound", a, dep, arr, date),
                                      _part("return", b, arr, dep, ret)]})
@@ -253,6 +269,8 @@ def _print(res):
               + (f"{cur} {b:,.0f}" if b is not None else "n/a"))
         if res["errors"]:
             print(f"⚠️ faults (NOT empty): {res['errors']}")
+        if not res["itineraries"]:
+            print("No pair of one-way tickets found for these dates.")
         for i, c in enumerate(res["itineraries"], 1):
             sv = c.get("savings_vs_packaged")
             tag = "" if sv is None else (f"  💰 saves {cur} {sv:,.0f}" if sv >= 0.5
@@ -291,16 +309,20 @@ def _main(argv):
     dep, arr = ",".join(airports(a.dep)), ",".join(airports(a.arr))
     party = {"adults": a.adults, "children": a.children, "cabin": a.cabin}
     if a.ret:
-        res = split_mixed(dep, arr, a.date, a.ret, currency=cur, top=a.top, max_hours=a.max_hours, party=party)
+        res = split_mixed(dep, arr, a.date, a.ret, currency=cur, top=a.top, max_hours=a.max_hours, party=party,
+                          min_conn_h=a.min_connection)
     else:
         res = split_hub(dep, arr, a.date, currency=cur, via=a.via, hubs=min(a.hubs, MAX_HUBS),
                         min_conn_h=a.min_connection, leg_stops=a.leg_stops,
                         overnight=a.overnight, top=a.top, max_hours=a.max_hours,
                         max_conn_h=a.max_connection, hub_source=a.hub_source, party=party)
     if a.json:
-        print(json.dumps(res, ensure_ascii=False, default=str)); return 0
-    _print(res)
-    return 0
+        print(json.dumps(res, ensure_ascii=False, default=str))
+    else:
+        _print(res)
+    if res["itineraries"]:
+        return 0
+    return 2 if res.get("leg_errors") or res.get("errors") else 1
 
 
 if __name__ == "__main__":

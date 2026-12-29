@@ -16,7 +16,6 @@ import json
 import time
 import random
 import hashlib
-import tempfile
 import threading
 import re
 import unicodedata
@@ -116,6 +115,25 @@ def airports(spec):
     return out
 
 
+# What the user types to run Python: a Windows computer and a virtual environment have `python`, and only
+# some of them `python3`.
+PY = "python" if os.name == "nt" or sys.prefix != sys.base_prefix else "python3"
+INSTALL = f"{PY} -m pip install -r requirements.txt"
+
+
+def require(*modules):
+    """Call before the imports of a script that cannot run without these packages: the script then stops
+    with one line and exit code 2, also for --help. An importing script gets a ModuleNotFoundError."""
+    import importlib.util
+    missing = [m for m in modules if importlib.util.find_spec(m) is None]
+    if missing:
+        text = f"missing Python package: {', '.join(missing)}. Run: {INSTALL}"
+        if sys._getframe(1).f_globals.get("__name__") == "__main__":
+            print(f"error: {text}", file=sys.stderr)
+            raise SystemExit(2)
+        raise ModuleNotFoundError(text)
+
+
 def run_cli(main, argv=None):
     """Run a script's main(argv). Wrong input, a network failure or a source error prints one line on
     stderr and exits 2. Anything else is a bug and keeps its traceback."""
@@ -123,6 +141,9 @@ def run_cli(main, argv=None):
         return main(sys.argv[1:] if argv is None else argv)
     except InputError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except ModuleNotFoundError as e:
+        print(f"error: {e}" + ("" if INSTALL in str(e) else f". Run: {INSTALL}"), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
@@ -135,6 +156,11 @@ def run_cli(main, argv=None):
     except (OSError, RuntimeError) as e:  # URLError, timeouts, McpError, SkiplaggedError, NoBrowser...
         print(f"FAILED: {type(e).__name__}: {e}"[:600], file=sys.stderr)
         return 2
+
+
+# In Europe, Google shows a cookie question before its pages. This cookie is the answer "Reject all" (the value is
+# from NewPipe's YoutubeParsingHelper). Not tested from a European address.
+GOOGLE_NO_CONSENT = ("SOCS", "CAE=")
 
 
 # ---- text helpers -----------------------------------------------------------
@@ -312,7 +338,7 @@ def check_fli_version():
     if v != FLI_PINNED:
         print(f"WARNING: fli {v} installed, engine pinned to {FLI_PINNED}. 0.11+ reads Google's thin "
               f"results page (fewer, dearer rows) and drops multi-city. Restore with: "
-              f"python3 -m pip install flights=={FLI_PINNED}  (README.md, Known limits)",
+              f"{PY} -m pip install flights=={FLI_PINNED}  (README.md, Known limits)",
               file=sys.stderr)
     return v
 
@@ -467,7 +493,9 @@ def fix_path():
 
 
 # ---- tiny on-disk cache ----------------------------------------------------
-CACHE_DIR = os.path.join(tempfile.gettempdir(), "ftp_cache")
+# In the user's own folder: on Linux the temp folder is shared, and another user could put false prices there.
+CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "travelsleuth", "responses")
+_KEEP_DAYS = 31  # the longest time for which a caller asks (hotel positions) is 30 days
 DEFAULT_TTL = 3600  # 1 hour — fares/rates drift, but iterative planning is bursty
 
 
@@ -492,11 +520,24 @@ def cache_get(key, ttl=DEFAULT_TTL):
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _drop_old_files():
+    """Once per run: delete answers that no caller can use any more, so that the folder does not only grow."""
+    limit = time.time() - _KEEP_DAYS * 86400
+    for e in os.scandir(CACHE_DIR):
+        try:
+            if e.name.endswith((".json", ".tmp")) and e.stat().st_mtime < limit:
+                os.remove(e.path)
+        except OSError:
+            pass
+
+
 def cache_set(key, val):
     """Store `val` under `key`. Best-effort; failures are silent."""
     tmp = None
     try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
+        os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
+        _drop_old_files()
         path = _key_path(key)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:

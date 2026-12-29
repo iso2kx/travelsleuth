@@ -16,17 +16,18 @@ CLI:
 Each positional arg is one leg as DEP:ARR:YYYY-MM-DD.
 
 """
-import itertools
 import os
 import sys
+from datetime import datetime, timedelta
 
 # PYTHONPATH defence: see fix_path() in _common.py.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
 from _common import (fix_path, airline_name, airports, check_dates, install_fli_error_detection,  # noqa: E402
-                     InputError, SearchBackendError, SearchUnavailable, backoff, run_cli, throttle)
+                     InputError, SearchBackendError, SearchUnavailable, backoff, require, run_cli, throttle)
 
 fix_path()
+require("fli")
 
 from fli.models import (  # noqa: E402
     FlightSearchFilters, FlightSegment, Airport, PassengerInfo,
@@ -57,9 +58,7 @@ def multicity(legs, currency=None, retries=6, adults=1, children=0, cabin="econo
     Google answered with no itinerary. Raises SearchBackendError when the search did not complete."""
     currency = _cur(currency)
     multicity.note = None
-    for (_, _, d0), (_, _, d1) in zip(legs, legs[1:]):
-        check_dates(d0, d1)
-    check_dates(legs[0][2])
+    _check_order(legs)
     segs = [FlightSegment(departure_airport=_apts(d), arrival_airport=_apts(a), travel_date=dt) for d, a, dt in legs]
     flt = FlightSearchFilters(
         trip_type=TripType.MULTI_CITY,
@@ -153,23 +152,64 @@ def _row_json(r, dep, arr, date):
     }
 
 
+MIN_SEPARATE_H = 3  # as split_tickets.py --min-connection: nobody rebooks a missed separate ticket
+
+
+def _check_order(legs):
+    for (_, _, d0), (_, _, d1) in zip(legs, legs[1:]):
+        check_dates(d0, d1)
+    check_dates(legs[0][2])
+
+
+def _follows(before, row):
+    """Whether `row` leaves late enough after the flight `before` at the same place. Unknown times pass."""
+    if not before or not before.get("arr_iso") or not row.get("dep_iso"):
+        return True
+    return datetime.fromisoformat(row["dep_iso"]) - datetime.fromisoformat(before["arr_iso"]) >= timedelta(hours=MIN_SEPARATE_H)
+
+
 def separate_itineraries(legs, currency=None, *, adults=1, children=0, cabin="economy",
-                         per_leg=3, top=6):
+                         per_leg=3, top=6, first_from_hour=None):
     """Price each leg independently on the public results page and sum the cheapest options.
+
+    From one place, the next flight leaves at least MIN_SEPARATE_H hours after the flight before it lands.
+    Between two places (land in LHR, continue from CDG) only the order of the dates is checked.
 
     Returns [(total, [leg_dict, ...]), ...]. This is explicitly NOT one-ticket pricing; callers
     must show the separate-ticket warning. Raises SearchBackendError if a leg could not be priced;
-    returns [] only when Google answered every leg with no flights.
+    returns [] only when Google answered and there is no flight for a leg, or no flights that fit together.
     """
     from flight_prices import fares
+    _check_order(legs)
     per_leg_rows = []
     for dep, arr, date in legs:
         rows = fares(dep, arr, date, currency=currency, adults=adults, children=children, cabin=cabin)
+        if not per_leg_rows and first_from_hour is not None:  # before the cut to the cheapest few
+            rows = [r for r in rows if int(str(r.get("depart") or "0").split(":")[0]) >= first_from_hour]
         if not rows:
             return []
-        per_leg_rows.append(rows[:max(1, int(per_leg))])
+        per_leg_rows.append(rows)
+    known = {}
+
+    def ways(i, before):
+        """Cheapest-first chains of flights for legs i.. that can follow the flight `before`."""
+        if i == len(legs):
+            return [()]
+        same_place = i and set(airports(legs[i - 1][1])) & set(airports(legs[i][0]))
+        out, used = [], 0
+        for n, r in enumerate(per_leg_rows[i]):
+            if same_place and not _follows(before, r):
+                continue
+            if (i, n) not in known:
+                known[i, n] = ways(i + 1, r)
+            if known[i, n]:
+                out += [(r, *rest) for rest in known[i, n]]
+                used += 1
+                if used >= max(1, int(per_leg)):
+                    break
+        return out
     combos = []
-    for combo in itertools.product(*per_leg_rows):
+    for combo in ways(0, None):
         total = round(sum(float(r["price"]) for r in combo), 2)
         legs_out = [_row_json(r, dep, arr, date)
                     for r, (dep, arr, date) in zip(combo, legs)]
@@ -300,7 +340,8 @@ def _main(argv):
     if a.mode in ("auto", "separate") and not its:
         ticket_mode = "separate_tickets"
         its = separate_itineraries(legs, currency=a.currency, adults=a.adults,
-                                   children=a.children, cabin=a.cabin, top=a.top)
+                                   children=a.children, cabin=a.cabin, top=a.top,
+                                   first_from_hour=a.leg1_from_hour)
         if not its and native_error is not None:
             raise native_error
 

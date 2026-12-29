@@ -18,7 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from _common import backoff, cache_get, cache_set, pace_fault, pace_ok, throttle
+from _common import GOOGLE_NO_CONSENT, backoff, cache_get, cache_set, pace_fault, pace_ok, throttle
 from provider_api import ProviderError
 
 UA = "travelsleuth/2.1 (https://github.com/iso2kx/travelsleuth)"
@@ -63,6 +63,7 @@ def primp_client(impersonate: str = "chrome", follow_redirects: bool = True):
     if c is None or getattr(_PRIMP_LOCAL, "kind", None) != kind:
         import primp
         c = _PRIMP_LOCAL.client = primp.Client(impersonate=impersonate, **({} if follow_redirects else {"follow_redirects": False}))
+        c.set_cookies("https://www.google.com", dict([GOOGLE_NO_CONSENT]))  # the only site that uses this client
         _PRIMP_LOCAL.kind = kind
     return c
 

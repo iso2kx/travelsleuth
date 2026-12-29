@@ -306,8 +306,13 @@ def _profile():
     return user_path("cache", "browser")
 
 
+_own_ports = set()  # browsers that this run started or shares with another run of the tool
+
+
 def is_ours(port):
     """Whether the browser on `port` is one that this tool started, not one that the user opened."""
+    if int(port) in _own_ports:
+        return True
     try:
         with open(os.path.join(_profile(), "travelsleuth-port")) as f:
             return int(f.readline().strip()) == int(port)
@@ -567,6 +572,7 @@ def _find_and_join(**kw):
     with _one_at_a_time(120):  # a first start can take 90 s
         base, how, v, note = find(**kw)
         if how == "agent-browser" or how.startswith("started "):
+            _own_ports.add(port_of(base))
             _close_later(base, how)
     return base, how, v, note
 
@@ -621,6 +627,8 @@ if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     if "--selftest" in sys.argv:
         _selftest()
+    elif {"-h", "--help"} & set(sys.argv[1:]):
+        print(__doc__)
     else:
         try:
             base, how, v, note = _find_and_join()

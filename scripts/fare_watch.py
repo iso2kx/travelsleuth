@@ -29,9 +29,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur, user_path  # noqa: E402
 from _common import (fix_path, normalize_currency, SearchBackendError, InputError, airports,  # noqa: E402
-                     check_dates, run_cli)
+                     check_dates, require, run_cli)
 
 fix_path()
+require("fli")
 
 from flight_prices import fares  # noqa: E402
 

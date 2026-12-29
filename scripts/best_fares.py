@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import settings as S  # noqa: E402
-from _common import fix_path, SearchBackendError, airports, check_dates, check_party, run_cli  # noqa: E402
+from _common import INSTALL, fix_path, SearchBackendError, airports, check_dates, check_party, run_cli  # noqa: E402
 
 fix_path()
 
@@ -172,7 +172,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                 # typed provider fault: never mistaken for a route with no flights
                 status[name] = {"ok": False, "fault": bool(e.retryable), "error": e.message[:200]}
             except ModuleNotFoundError as e:
-                status[name] = {"ok": False, "error": f"{e}: run  pip install -r requirements.txt"[:200]}
+                status[name] = {"ok": False, "error": f"{e}. Run: {INSTALL}"[:200]}
             except Exception as e:  # one source down must not sink the answer
                 status[name] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
         fees = {}

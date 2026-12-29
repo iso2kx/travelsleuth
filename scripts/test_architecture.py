@@ -188,6 +188,9 @@ def test_transport_impersonating_backends():
         def __init__(self, impersonate=None):
             seen.append(("primp", {"impersonate": impersonate}))
 
+        def set_cookies(self, url, cookies):
+            assert (url, cookies) == ('https://www.google.com', {'SOCS': 'CAE='})
+
         def get(self, url, **k):
             seen.append(("primp.get", k))
             return Resp()

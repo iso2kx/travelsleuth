@@ -31,9 +31,10 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (fix_path, normalize_currency, fx_note, airports, check_dates, InputError,  # noqa: E402
-                     SearchBackendError, run_cli)
+                     SearchBackendError, require, run_cli)
 
 fix_path()
+require("fli")
 
 from flight_prices import fares, _hm  # noqa: E402  (reuses hardened engine)
 

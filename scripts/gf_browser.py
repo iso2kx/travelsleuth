@@ -18,7 +18,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import fix_path, throttle, _BASE_GAP_S  # noqa: E402
+from _common import GOOGLE_NO_CONSENT, fix_path, throttle, _BASE_GAP_S  # noqa: E402
 fix_path()
 import gf_page as gp  # noqa: E402
 
@@ -118,6 +118,9 @@ def _load(url, timeout):
     try:
         cdp("Page.enable")
         cdp("Page.addScriptToEvaluateOnNewDocument", {"source": _HOOK})
+        if browser.is_ours(port):  # never in the user's own browser: the answer there is theirs to give
+            cdp("Network.setCookie", {"name": GOOGLE_NO_CONSENT[0], "value": GOOGLE_NO_CONSENT[1], "domain": ".google.com",
+                                      "path": "/", "secure": True})
         cdp("Page.navigate", {"url": url})
 
         def state():

@@ -36,9 +36,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, backoff,  # noqa: E402
                      pace_fault, pace_ok, SearchBackendError, SearchUnavailable,
                      install_fli_error_detection, airline_name,
-                     InputError, airports, check_dates, check_party, run_cli)
+                     InputError, PY, airports, check_dates, check_party, require, run_cli)
 
 fix_path()
+require("fli")
 
 from fli.models import (  # noqa: E402
     FlightSearchFilters, FlightSegment, Airport, PassengerInfo,
@@ -317,6 +318,10 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             if page_note:
                 backend_err.args = (f"{backend_err} Results page: {page_note}.",)
             raise backend_err
+        if res is None and page_note and page_note != _NONE_LISTED:
+            # The page could not be read, and the old endpoint's empty list proves nothing: it is often empty.
+            from gf_page import PageError
+            raise SearchUnavailable(PageError(page_note))
         return []
 
     page_info = {}
@@ -393,6 +398,7 @@ def _merge(page, rpc):
 
 _FEW = 5  # a plain page with fewer flights was often sent before Google had finished
 _IN_BROWSER = "read in a browser"
+_NONE_LISTED = "no flights listed"
 
 
 def _read_page(dep, arr, date, ret=None, quick=False, **kw):
@@ -420,7 +426,7 @@ def _read_page(dep, arr, date, ret=None, quick=False, **kw):
             if browser:
                 empty = True
             elif not empty:
-                why.append("no flights listed")
+                why.append(_NONE_LISTED)
             continue
         note = [_IN_BROWSER] if browser else []
         if "checked" in stats:
@@ -661,11 +667,11 @@ def _run(a, cur, common):
 
     if rows[0].get("bags_ignored"):
         print("⚠️ BAGS IGNORED: Google has no checked-bag data on this route - prices EXCLUDE the bag. "
-              f"Bag fee per flight: python3 scripts/kiwi.py {a.dep} {a.arr} {a.date} --bags 1 --currency {cur}")
+              f"Bag fee per flight: {PY} scripts/kiwi.py {a.dep} {a.arr} {a.date} --bags 1 --currency {cur}")
     if rows[0].get("source") == "page":
         plain = "" if rows[0].get("browser") else ", which lists fewer flights"
         print(f"ℹ️ Read from Google's {'plain ' if plain else ''}results page{plain}. For more sources: "
-              f"python3 scripts/best_fares.py {a.dep} {a.arr} {a.date}{' ' + a.ret if a.ret else ''} --currency {cur}")
+              f"{PY} scripts/best_fares.py {a.dep} {a.arr} {a.date}{' ' + a.ret if a.ret else ''} --currency {cur}")
         if rows[0].get("page_note"):
             print(f"ℹ️ {rows[0]['page_note']}")
     if a.insight:

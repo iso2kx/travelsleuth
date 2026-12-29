@@ -845,6 +845,9 @@ class _GoogleHotels:
         self.clients += 1
         return self
 
+    def set_cookies(self, url, cookies):
+        assert (url, cookies) == ('https://www.google.com', {'SOCS': 'CAE='})
+
     def get(self, url, **k):
         self.asked.append(url)
         status, to, body = self.answers.pop(0)
@@ -1141,7 +1144,7 @@ def test_depart_hour_and_empty_grid():
     row = {"to": "LHR", "stops": 0, "key": ("BA1",), "dur_min": 60}
     assert B._keep({**row, "depart": "2027-03-10T19:25:00"}, "LHR", o) is True
     assert B._keep({**row, "depart": "2027-03-10T05:00:00"}, "LHR", o) is False
-    raises(_common.InputError, C.grid, [], os.path.join(_common.tempfile.gettempdir(), "x.jpg"))
+    raises(_common.InputError, C.grid, [], os.path.join(tempfile.gettempdir(), "x.jpg"))
 
 
 def test_hotel_source_cache():
@@ -1610,8 +1613,10 @@ def test_page_session_and_bot_check():
         class Session:
             def __init__(self, **k):
                 made.append(self)
+                self.cookies = R.Cookies()
 
             def get(self, url, **k):
+                assert self.cookies.get("SOCS", domain=".google.com") == "CAE="  # no cookie question in Europe
                 code, text, where = answers.pop(0)
                 return type("Reply", (), {"status_code": code, "text": text, "url": where})
         Session.left = answers
@@ -2042,6 +2047,199 @@ def test_multicity_falls_back_to_separate_tickets():
     assert d["mode"] == "separate_tickets" and d["warning"]
     assert d["itineraries"][0]["total"] == 336.0 and len(d["itineraries"][0]["legs"]) == 2
     assert "gRPC 13" in d["one_ticket_error"]
+
+
+def _bare(code, *mods):
+    """Run code in a Python where these packages are missing."""
+    block = ("import sys, importlib.util as u\n"
+             f"gone = {mods!r}\n"
+             "class No:\n"
+             "    def find_spec(self, name, path=None, target=None):\n"
+             "        if name.split('.')[0] in gone: raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+             "sys.meta_path.insert(0, No())\n"
+             "real = u.find_spec\n"
+             "u.find_spec = lambda n, *a: None if n in gone else real(n, *a)\n")
+    return subprocess.run([sys.executable, "-B", "-c", block + code], cwd=HERE, capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+
+def test_missing_packages_give_one_line():
+    """Without the packages, every script says what to install and exits 2, also for --help."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(name):
+        return name, _bare(f"import runpy; sys.argv = ['{name}.py', '--help']; sys.path.insert(0, '.')\n"
+                           f"runpy.run_path('{name}.py', run_name='__main__')", "fli")
+    names = ("flight_prices", "split_tickets", "multicity_prices", "discover", "fare_watch", "scan_legs", "trip_planner")
+    with ThreadPoolExecutor(4) as ex:
+        for name, p in ex.map(one, names):
+            assert p.returncode == 2 and "pip install -r requirements.txt" in p.stderr, (name, p.returncode, p.stderr[-300:])
+            assert "Traceback" not in p.stderr, (name, p.stderr[-300:])
+    p = _bare("sys.path.insert(0, '.')\nimport travelsleuth as t\nsys.exit(t._main(['fares', '--help']))", "fli")
+    assert p.returncode == 2 and p.stderr.count("pip install") == 1 and "Traceback" not in p.stderr, p.stderr
+
+    def needs():
+        raise ModuleNotFoundError("No module named 'PIL'")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert _common.run_cli(lambda argv: needs(), []) == 2
+    assert "pip install -r requirements.txt" in err.getvalue()
+
+
+def test_page_failure_and_empty_endpoint_is_unknown():
+    """The page could not be read and the old endpoint gave an empty list: that is not 'no flights'."""
+    import flight_prices as F
+
+    class Empty:
+        def search(self, *a, **k):
+            return []
+    for note, unknown in (("browser: no display; HTTP 500", True), ("HTTP 500; no flights listed", True), ("no flights listed", False)):
+        with patched(F, _read_page=lambda *a, **k: (None, note, False), SearchFlights=Empty, backoff=lambda *a: None, throttle=lambda *a: None):
+            if unknown:
+                e = raises(_common.SearchUnavailable, F.fares, "JFK", "LHR", IN, cache_ttl=0)
+                assert note[:8] in str(e), e
+                assert run_main(F._main, ["JFK", "LHR", IN, "--no-cache", "--json"])[0] == 2
+            else:
+                assert F.fares("JFK", "LHR", IN, cache_ttl=0) == []
+
+
+def test_old_cache_files_are_deleted():
+    with tempfile.TemporaryDirectory() as tmp, patched(_common, CACHE_DIR=tmp):
+        for name, days in (("old.json", 40), ("new.json", 2), ("other.txt", 40)):
+            p = os.path.join(tmp, name)
+            open(p, "w").close()
+            os.utime(p, (time.time() - days * 86400,) * 2)
+        _common._drop_old_files.cache_clear()
+        _common.cache_set("k", 1)
+        assert sorted(n for n in os.listdir(tmp) if n[:3] in ("old", "new", "oth")) == ["new.json", "other.txt"]
+
+
+def _ticket(dep, arr, t0, t1, price, no):
+    from datetime import datetime
+    d = (datetime.fromisoformat(t1).date() - datetime.fromisoformat(t0).date()).days
+    return {"price": price, "airlines": "X", "depart": t0[11:16], "arrive": t1[11:16], "plus_days": d, "stops": 0, "dur_min": 60,
+            "flight_numbers": [no], "book_url": "u", "dep_iso": t0, "arr_iso": t1, "departure_code": dep, "arrival_code": arr,
+            "layovers": []}
+
+
+def test_split_ticket_second_leg_on_the_landing_day():
+    import split_tickets as T
+    d1 = (date.fromisoformat(IN) + timedelta(days=1)).isoformat()
+    asked = []
+
+    def fares(dep, arr, day, **k):
+        asked.append((dep, arr, day))
+        if dep == "JFK" and "LGW" in arr:  # lands the next morning at Gatwick
+            return [_ticket("JFK", "LGW", f"{IN}T20:00", f"{d1}T08:00", 200, "A1")]
+        if arr == "ATH" and "LGW" in dep and day == d1:
+            return [_ticket("LHR", "ATH", f"{d1}T13:00", f"{d1}T18:00", 10, "B0"),
+                    _ticket("LGW", "ATH", f"{d1}T14:00", f"{d1}T19:00", 60, "B1")]
+        return []
+    with patched(T, fares=fares):
+        r = T.split_hub("JFK", "ATH", IN, currency="USD", via="LON", hub_source="google")
+        assert [(x["total"], x["hub"]) for x in r["itineraries"]] == [(260, "LGW")], r  # not B0: it leaves from Heathrow
+        assert len(asked) == 3, asked  # packaged, to the hub, from the hub on the landing day only
+        assert run_main(T._main, ["JFK", "ATH", IN, "--via", "LON", "--currency", "USD", "--json"])[0] == 0
+        assert run_main(T._main, ["JFK", "ROM", IN, "--via", "LON", "--currency", "USD", "--json"])[0] == 1
+
+    def down(*a, **k):
+        raise _common.SearchUnavailable(OSError("offline"))
+    with patched(T, fares=down):
+        assert run_main(T._main, ["JFK", "ATH", IN, "--via", "LON", "--currency", "USD"])[0] == 2
+        assert run_main(T._main, ["JFK", "ATH", IN, OUT, "--currency", "USD"])[0] == 2
+
+
+def test_mixed_return_leaves_after_landing():
+    import split_tickets as T
+
+    def fares(dep, arr, day, ret=None, **k):
+        if ret:
+            return []
+        if dep == "LHR":
+            return [_ticket("LHR", "CDG", f"{IN}T09:00", f"{IN}T11:00", 50, "O")]
+        return [_ticket("CDG", "LHR", f"{IN}T{h}:00", f"{IN}T{h}:59", p, f"R{h}") for h, p in (("08", 20), ("12", 25), ("15", 40))]
+    with patched(T, fares=fares):
+        r = T.split_mixed("LHR", "CDG", IN, IN, currency="EUR")
+    assert [c["total"] for c in r["itineraries"]] == [90], r["itineraries"]
+
+
+def test_separate_tickets_fit_together():
+    import flight_prices as F
+    import multicity_prices as M
+    late = [_ticket("JFK", "LHR", f"{IN}T{h:02}:00", f"{IN}T{h + 2:02}:00", 100 + h, f"A{h}") for h in (6, 7, 8, 18)]
+    back = [_ticket("LHR", "CDG", f"{IN}T09:00", f"{IN}T10:00", 10, "B9"), _ticket("LHR", "CDG", f"{IN}T22:00", f"{IN}T23:00", 90, "B22")]
+    with patched(F, fares=lambda dep, arr, day, **k: late if dep == "JFK" else back):
+        legs = [("JFK", "LHR", IN), ("LHR", "CDG", IN)]
+        got = M.separate_itineraries(legs, "USD")
+        assert got and all(l[1]["flight_numbers"] == ["B22"] for _, l in got), got  # B9 leaves before A6 can connect
+        got = M.separate_itineraries(legs, "USD", first_from_hour=17)  # the fourth cheapest: it was cut before the filter
+        assert got == [] or got[0][1][0]["flight_numbers"] == ["A18"], got
+        got = M.separate_itineraries([("JFK", "LHR", IN), ("LHR", "CDG", IN)], "USD", first_from_hour=8, per_leg=1)
+        assert got[0][1][0]["flight_numbers"] == ["A8"], got
+        assert M.separate_itineraries([("JFK", "LHR", IN), ("ORY", "CDG", IN)], "USD")[0][1][1]["flight_numbers"] == ["B9"]
+        raises(_common.InputError, M.separate_itineraries, [("JFK", "LHR", OUT), ("LHR", "CDG", IN)], "USD")
+
+
+def test_scan_and_skiplagged_price_the_saved_party():
+    import scan_legs as L
+    import settings as S
+    import skiplagged as K
+    seen = {}
+    saved = {**S.load(quiet=True), "adults": 2, "children": 1, "cabin": "business"}
+
+    def sk(*a, **k):
+        seen["sk"] = k["fare_class"]
+        raise K.SkiplaggedError("stop")
+    with patched(S, load=lambda *a, **k: saved), patched(L, fares=lambda *a, **k: seen.update(k) or []), patched(K, sk_flights=sk):
+        run_main(L._main, [f"[('JFK','LHR','{IN}')]", "--json"])
+        run_main(K._main, ["flights", "JFK", "LHR", IN])
+    assert (seen["adults"], seen["children"], seen["cabin"], seen["sk"]) == (2, 1, "business", "business"), seen
+
+
+def test_wego_says_when_it_is_not_finished_or_only_agencies_sell():
+    import wego as G
+    row = {"key": ("BA1",), "price": 100.0, "total": 200.0, "depart": "09:00", "arrive": "10:00", "plus_days": 0, "stops": 0,
+           "seller_info": {"code": "x"}}
+
+    def run(rows, **k):
+        r = {"rows": rows, "status": "s", "total": 1, "partial": False, "direct_only": True, "agency_only": 0, "sellers": [], **k}
+        with patched(G, wego_flights=lambda *a, **kw: r, badge=lambda s: "B"):
+            return run_main(G._main, ["JFK", "LHR", IN, "--adults", "2", "--children", "0"])
+    code, out, _ = run([row])
+    assert code == 0 and " 200 " in out and "total for 2 adult(s)" in out, out
+    code, out, _ = run([], partial=True)
+    assert code == 2 and "NOT an empty route" in out, out
+    code, out, _ = run([], agency_only=7)
+    assert code == 1 and "7 travel-agency fares" in out, out
+
+
+def test_trip_plan_warns_when_the_flight_lands_after_check_in():
+    import trip_planner as P
+    nxt = (date.fromisoformat(IN) + timedelta(days=1)).isoformat()
+    with patched(P, fares=lambda dep, arr, d, **k: [_ticket(dep, arr, f"{d}T18:30", f"{nxt}T08:50" if arr == "LIS" else f"{d}T20:00", 100, "A")],
+                 hotel_run=lambda *a, **k: (3, 300, [{"name": "H"}])):
+        r = P.plan("JFK", [("Lisbon", "LIS", IN, OUT)], currency="EUR", adults=1, children=0, cabin="economy")
+        assert len(r["warnings"]) == 1 and "08:50" in r["warnings"][0] and "Lisbon" in r["warnings"][0], r["warnings"]
+        assert "move the check-in" in run_main(P._main, ["JFK", f"Lisbon:LIS:{IN}:{OUT}", "--currency", "EUR", "--adults", "1", "--children", "0"])[1]
+
+
+def test_explore_does_not_start_itself_for_ever():
+    import explore as E
+    with patched(E, _has_explore=lambda: False, NEW_PY=sys.executable), \
+            patched(E.subprocess, call=lambda *a, **k: k["env"][E._CHILD] and 7):
+        assert run_main(E._main, ["JFK", IN])[0] == 7
+        os.environ[E._CHILD] = "1"
+        try:
+            code, out, _ = run_main(E._main, ["JFK", IN])
+        finally:
+            del os.environ[E._CHILD]
+        assert code == 2 and "flights==0.11.1" in out, (code, out)
+
+
+def test_browser_help_starts_no_browser():
+    p = subprocess.run([sys.executable, "browser.py", "--help"], cwd=HERE, capture_output=True, text=True, encoding="utf-8",
+                       timeout=30, env={**os.environ, "PYTHONIOENCODING": "utf-8", "FTP_CDP_URL": "1"})
+    assert p.returncode == 0 and "--selftest" in p.stdout + "--selftest" and len(p.stdout) > 200, (p.returncode, p.stdout, p.stderr)
 
 
 def main():

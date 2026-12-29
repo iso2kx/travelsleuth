@@ -265,6 +265,8 @@ def _main(argv):
     ap.add_argument("--currency", default=None, help="default: your settings (settings.py)")
     ap.add_argument("--adults", type=int, default=None, help="default: your settings")
     ap.add_argument("--children", type=int, default=None, help="default: your settings (flights mode only)")
+    ap.add_argument("--cabin", default=None, choices=["economy", "premium", "business", "first"],
+                    help="default: your settings (flights mode only; the other modes show economy)")
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--max-stops", default=None, choices=["0", "1", "2", "none", "one", "many"],
                     help="0/none = nonstop, 1/one = up to 1 stop, 2/many = any")
@@ -282,6 +284,8 @@ def _main(argv):
     for spec in (a.dep, a.arr):
         if spec is not None:
             airports(spec)
+    if a.mode != "flights" and a.cabin != "economy":
+        print(f"⚠️ {a.mode} mode shows economy fares, not {a.cabin}", file=sys.stderr)
     try:
         if a.mode == "anywhere":
             r = sk_anywhere(a.dep, a.date, a.ret, currency=a.currency, adults=a.adults)
@@ -311,7 +315,7 @@ def _main(argv):
             print(f"open: {r['search_url']}")
             return 0
         r = sk_flights(a.dep, a.arr, a.date, a.ret, currency=a.currency, adults=a.adults, children=a.children,
-                       max_stops=a.max_stops, hidden=not a.no_hidden,
+                       fare_class=a.cabin, max_stops=a.max_stops, hidden=not a.no_hidden,
                        standard=not a.hidden_only, interline=not a.hidden_only)
     except SkiplaggedError as e:
         print(f"SKIPLAGGED ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2

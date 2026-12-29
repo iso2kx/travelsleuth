@@ -120,12 +120,15 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
     fo = sc.get("filterOptions") or {}
     options = fo.get("bookingSites") or []
     airline_names = [a.get("name") for a in fo.get("airlines") or []]
+    agency_only = 0  # fares left out because no airline sells this route on Wego
     if direct_only and options:
         keep = [o["code"] for o in options if first_party(seller_info(o["code"], o.get("name"), airline_names))]
         if keep:
             base["filters"] = {**filters, "bookingSites": keep}
             sc = c.call("flights_search", base)
             reads += 1
+        else:  # only agencies sell this route: airline-direct is then an empty list
+            agency_only, sc = len(sc.get("trips") or []), {**sc, "trips": []}
     pax = adults + children
     rows = []
     for t in sc.get("trips") or []:
@@ -155,6 +158,7 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
     meta = sc.get("metadata") or {}
     out = {"rows": rows, "status": sc.get("status"), "reads": reads, "total": meta.get("totalCandidates"),
            "partial": sc.get("status") != "complete", "search_id": sid, "direct_only": bool(direct_only and options),
+           "agency_only": agency_only,
            "sellers": [{"code": o["code"], "from": o.get("price"),
                         "info": seller_info(o["code"], o.get("name"), airline_names)} for o in options]}
     if out["rows"] and not out["partial"]:
@@ -187,19 +191,25 @@ def _main(argv):
                          cache_ttl=0 if a.no_cache else 3600)
     except McpError as e:
         print(f"WEGO ERROR: {e}", file=sys.stderr if a.json else sys.stdout); return 2
+    code = 0 if r["rows"] else 2 if r["partial"] else 1
     if a.json:
-        print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return 0
+        print(json.dumps({**r, "rows": r["rows"][:a.top]}, ensure_ascii=False, default=list)); return code
     print(f"{a.dep}->{a.arr} {a.date}{' / ' + a.ret if a.ret else ''}  Wego ({r['status']}, {r['total']} "
-          f"candidates, {a.currency}, per person{', airline-direct only' if r['direct_only'] else ''})")
+          f"candidates, {a.currency}, total for {a.adults} adult(s)"
+          f"{f' + {a.children} child(ren), child fare estimated' if a.children else ''}{', airline-direct only' if r['direct_only'] else ''})")
     for i, x in enumerate(r["rows"][:a.top], 1):
-        print(f"{i:>2} {x['price']:>7.0f}  {'/'.join(x['key']):24} {x['depart']}-{x['arrive']}"
+        print(f"{i:>2} {x['total']:>7.0f}  {'/'.join(x['key']):24} {x['depart']}-{x['arrive']}"
               f"{'+' + str(x['plus_days']) if x['plus_days'] else ''}  {x['stops']} stop  {badge(x['seller_info'])}")
+    if not r["rows"]:
+        print("Wego had not finished this search: run it again (this is NOT an empty route)" if r["partial"] else
+              f"No airline sells this route on Wego; --agencies shows {r['agency_only']} travel-agency fares"
+              if r["agency_only"] else "No fares")
     if a.sellers:
-        print("\nSellers in this search (cheapest fare each):")
+        print("\nSellers in this search (cheapest fare each, per person):")
         for s in sorted(r["sellers"], key=lambda s: s["from"] or 0):
             print(f"  {s['from'] if s['from'] is not None else '-':>7}  {badge(s['info'])}")
     print("No baggage data. " + legend())
-    return 0
+    return code
 
 
 if __name__ == "__main__":

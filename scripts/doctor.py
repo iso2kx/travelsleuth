@@ -22,7 +22,7 @@ import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import fix_path, run_cli  # noqa: E402
+from _common import INSTALL, PY, fix_path, run_cli  # noqa: E402
 
 fix_path()
 
@@ -44,7 +44,7 @@ def check_modules():
         return {"name": "packages", "status": "ok", "detail": "fli, curl_cffi, primp, selectolax, Pillow",
                 "fix": None}
     return {"name": "packages", "status": "fail", "detail": "missing: " + ", ".join(missing),
-            "fix": "python3 -m pip install -r requirements.txt"}
+            "fix": INSTALL}
 
 
 def check_fli():
@@ -53,12 +53,12 @@ def check_fli():
         v = version("flights")
     except Exception:
         return {"name": "fli", "status": "fail", "detail": "flights package not installed",
-                "fix": "python3 -m pip install flights==0.9.0"}
+                "fix": f"{PY} -m pip install flights==0.9.0"}
     from _common import FLI_PINNED
     if v == FLI_PINNED:
         return {"name": "fli", "status": "ok", "detail": f"flights {v}", "fix": None}
     return {"name": "fli", "status": "warn", "detail": f"flights {v} installed, pinned {FLI_PINNED}",
-            "fix": f"python3 -m pip install flights=={FLI_PINNED}"}
+            "fix": f"{PY} -m pip install flights=={FLI_PINNED}"}
 
 
 def check_ffmpeg():
@@ -107,10 +107,10 @@ def check_settings():
         return {"name": "settings", "status": "ok" if exists else "warn",
                 "detail": f"{p} ({'saved' if exists else 'not saved; using defaults'}) - "
                           f"{data.get('currency')}, {data.get('country')}",
-                "fix": None if exists else "python3 scripts/settings.py init"}
+                "fix": None if exists else f"{PY} scripts/settings.py init"}
     except Exception as e:
         return {"name": "settings", "status": "warn", "detail": f"settings file problem: {e}",
-                "fix": "python3 scripts/settings.py show"}
+                "fix": f"{PY} scripts/settings.py show"}
 
 
 def check_network(online=False):

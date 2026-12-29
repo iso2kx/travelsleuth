@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
+from _common import (GOOGLE_NO_CONSENT, fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
                      check_dates, run_cli, _BASE_GAP_S)
 fix_path()
 from provider_api import ProviderError  # noqa: E402
@@ -213,6 +213,7 @@ def _http():
     with _session_lock:
         if _session[0] is None:
             _session[0] = requests.Session(impersonate="chrome")
+            _session[0].cookies.set(*GOOGLE_NO_CONSENT, domain=".google.com")
         return _session[0]
 
 
