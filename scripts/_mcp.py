@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,8 +27,21 @@ class McpError(ProviderError):
 
     A ProviderError, so callers can treat an MCP source like any other provider fault."""
 
-    def __init__(self, message, *, source="mcp", retryable=True):
+    def __init__(self, message, *, source="mcp", retryable=True, lost=False):
         super().__init__(source, message, retryable=retryable)
+        self.lost = lost  # no answer came back (network or HTTP 5xx), so the call was not refused
+
+
+def read_again(client, tool, args):
+    """One read of a search that already runs on the server. A lost answer is asked for once more, because it
+    would throw the whole search away; a refusal (HTTP 429, for example) is not."""
+    try:
+        return client.call(tool, args)
+    except McpError as e:
+        if not e.lost:
+            raise
+        time.sleep(3)
+        return client.call(tool, args)
 
 
 def parse_rpc(body, who):
@@ -71,9 +85,10 @@ class McpClient:
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 raise McpError(f"{self.url} HTTP 429 rate limit (wait; do not loop)")
-            raise McpError(f"{self.url} HTTP {e.code}")
+            raise McpError(f"{self.url} HTTP {e.code}", lost=e.code >= 500)
         except (OSError, http.client.HTTPException) as e:  # offline, DNS, timeout, connection reset
-            raise McpError(f"{self.url} unreachable ({getattr(e, 'reason', None) or e or type(e).__name__})") from None
+            raise McpError(f"{self.url} unreachable ({getattr(e, 'reason', None) or e or type(e).__name__})",
+                           lost=True) from None
         return parse_rpc(body, self.url)
 
     def _init(self):

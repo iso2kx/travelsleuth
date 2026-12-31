@@ -2433,7 +2433,7 @@ def test_tripcom_value_reports_the_puzzle_and_exit_codes():
     page = json.dumps(["verify.trip.com", "Trip.com-Verification", ""])
     with patched(T, _tab=lambda: ({"id": 1}, lambda *a: {"result": {"result": {"value": page}}}), _close=lambda t: None,
                  _ev=lambda cdp, js: {}, PORT=1, CUR="EUR", time=type("C", (), {"sleep": staticmethod(lambda s: None)})), \
-            patched(geo, city_area=lambda c: None):
+            patched(T.hv, _wait_origin_ready=lambda *a: True), patched(geo, city_area=lambda c: None):
         assert "human check" in str(raises(RuntimeError, T.resolve_poi, "Chiado", "Lisbon"))
         assert "human check" in str(raises(RuntimeError, T.inspect, "1", IN, OUT, False))
     row = {"total": 9, "name": "A", "url": ""}
@@ -2576,6 +2576,37 @@ def test_browser_that_hands_over_and_ends_is_named_early():
             t0 = now[0]
             base, why = B._launch("chrome")
         assert base is None and says in why and waits - 2 < now[0] - t0 <= waits, (why, now[0] - t0)
+
+
+def test_lost_answer_does_not_end_a_running_wego_search():
+    import hotels as H
+    import wego as G
+    from _mcp import McpError
+    lost, no = McpError("unreachable", lost=True), McpError("HTTP 429 rate limit")
+    trip = {"trips": [], "status": "complete", "search": {"id": "s"}, "searchId": "s", "hotels": []}
+    start = {**trip, "status": "running"}
+
+    def run(fn, *answers):
+        left = list(answers)
+
+        class Wego:
+            def call(self, tool, args):
+                a = left.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+        clock = type("C", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(time.time)})
+        import _mcp
+        with patched(H, _client=lambda *a: Wego(), time=clock), patched(G, _c=lambda: Wego(), time=clock), \
+                patched(_mcp, time=clock):
+            return fn(), left
+    fly = lambda: G.wego_flights("JFK", "LHR", IN, currency="USD", cache_ttl=0)  # noqa: E731
+    stay = lambda: H.wego_hotels("LIS", IN, OUT, cache_ttl=0)  # noqa: E731
+    for fn in (fly, stay):
+        assert run(fn, start, lost, trip)[1] == []
+        assert "429" in str(raises(McpError, run, fn, start, no, trip))  # refused: not asked again
+        assert "unreachable" in str(raises(McpError, run, fn, start, lost, lost, trip))
+        assert "unreachable" in str(raises(McpError, run, fn, lost, trip))  # a new search is not started twice
 
 
 def main():

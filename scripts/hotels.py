@@ -23,7 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (InputError, cache_get, cache_set, check_dates, check_party,  # noqa: E402
                      normalize_currency, parse_amount as _num)
-from _mcp import McpClient, McpError  # noqa: E402
+from _mcp import McpClient, McpError, read_again  # noqa: E402
 
 WEGO_URL = "https://mcp.wego.com/public-app/v1/mcp"
 TRIVAGO_URL = "https://mcp.trivago.com/mcp"
@@ -108,16 +108,16 @@ def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1
     reads = 0
     while sc.get("status") != "complete" and reads < 4:
         time.sleep(max(5, sc.get("pollAgainInSeconds") or 5))
-        sc = c.call("hotels_search", base)
+        sc = read_again(c, "hotels_search", base)
         reads += 1
     complete = sc.get("status") == "complete"
     if reads == 0:  # search finished instantly: still need a sorted, filtered read
-        sc = c.call("hotels_search", base)
+        sc = read_again(c, "hotels_search", base)
     hotels = list(sc.get("hotels") or [])
     for pg in range(2, pages + 1):
         if not (sc.get("pagination") or {}).get("hasMore"):
             break
-        sc = c.call("hotels_search", {**base, "pagination": {"page": pg, "perPage": 100}})
+        sc = read_again(c, "hotels_search", {**base, "pagination": {"page": pg, "perPage": 100}})
         hotels += sc.get("hotels") or []
     out = []
     for h in hotels:

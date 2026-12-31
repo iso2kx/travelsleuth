@@ -32,7 +32,7 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
 from _common import airports, cache_get, cache_set, check_dates, check_party, run_cli  # noqa: E402
-from _mcp import McpClient, McpError, flight_key  # noqa: E402
+from _mcp import McpClient, McpError, flight_key, read_again  # noqa: E402
 from sellers import seller_info, badge, first_party, legend  # noqa: E402
 
 URL = "https://mcp.wego.com/public-app/v1/mcp"
@@ -107,7 +107,7 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
             else:
                 break
         time.sleep(wait)
-        sc = c.call("flights_search", base)
+        sc = read_again(c, "flights_search", base)
         reads += 1
         sig = (len(sc.get("trips") or []), (sc.get("metadata") or {}).get("totalCandidates"),
                (sc.get("trips") or [{}])[0].get("pricePerPerson"))
@@ -125,7 +125,7 @@ def wego_flights(dep, arr, date, ret=None, *, currency=None, site=None, adults=1
         keep = [o["code"] for o in options if first_party(seller_info(o["code"], o.get("name"), airline_names))]
         if keep:
             base["filters"] = {**filters, "bookingSites": keep}
-            sc = c.call("flights_search", base)
+            sc = read_again(c, "flights_search", base)
             reads += 1
         else:  # only agencies sell this route: airline-direct is then an empty list
             agency_only, sc = len(sc.get("trips") or []), {**sc, "trips": []}
