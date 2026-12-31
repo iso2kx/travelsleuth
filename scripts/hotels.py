@@ -110,6 +110,7 @@ def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1
         time.sleep(max(5, sc.get("pollAgainInSeconds") or 5))
         sc = c.call("hotels_search", base)
         reads += 1
+    complete = sc.get("status") == "complete"
     if reads == 0:  # search finished instantly: still need a sorted, filtered read
         sc = c.call("hotels_search", base)
     hotels = list(sc.get("hotels") or [])
@@ -134,7 +135,12 @@ def wego_hotels(city, ci, co, *, adults=2, children=0, children_ages=(), rooms=1
                     "breakfast": "Breakfast Included" in amen or None, "seller": None,
                     "book_url": None,  # real per-room links come from wego_rooms(); see best_hotels --confirm
                     "id": h.get("id"), "search_id": sid, "km_centre": h.get("distanceToCityCentre")})
-    if out:
+    if not complete:
+        if not out:
+            raise RuntimeError("Wego did not finish the search in time and has no matching hotel yet: run it again")
+        for r in out:
+            r["partial"] = True
+    elif out:
         cache_set(key, out)  # never cache an empty answer: it may be a fault
     return out
 

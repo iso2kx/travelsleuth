@@ -2466,6 +2466,49 @@ def test_website_text_cannot_steer_the_terminal():
         assert transport.request_json("https://x.test") == {"n": "a[31mb"}
 
 
+def test_unfinished_wego_hotel_search_is_labelled_and_not_kept():
+    import area_search as A
+    import best_hotels as B
+    import hotels as H
+    hotel = {"id": 1, "name": "Inn", "price": {"amountPerNight": 50}, "latitude": 38.71, "longitude": -9.14}
+    asked = []
+
+    def run(status, found, fn):
+        class Wego:
+            def call(self, tool, args):
+                asked.append(tool)
+                return {"searchId": "s", "status": status, "hotels": found}
+        with patched(H, _client=lambda *a: Wego()), patched(H.time, sleep=lambda s: None):
+            return fn()
+
+    def best(*extra):
+        return run_main(B._main, ["LIS", IN, OUT, "--sources", "wego", "--confirm", "0", "--currency", "USD", *extra])
+    for _ in range(2):  # the second run asks again: an unfinished answer is not kept
+        del asked[:]
+        code, text, _ = run("running", [hotel], best)
+        assert code == 0 and "partial: stopped before" in text and asked.count("hotels_search") == 5, (text, asked)
+    code, text, _ = run("running", [], best)
+    assert code == 2 and "did not finish" in text and "NOT mean" in text, text
+    area = run("running", [hotel], lambda: A.search("LIS", "P", IN, OUT, near=(38.71, -9.14), sources="wego", currency="USD"))
+    assert "partial" in area["sources"]["wego"]["error"] and area["sources"]["wego"]["count"] == 1, area
+    code, text, _ = run("complete", [hotel], best)
+    assert code == 0 and "partial" not in text, text
+
+
+def test_area_search_asks_wego_beside_the_others():
+    import area_search as A
+    import hotel_verify as V
+    both = threading.Barrier(2)
+
+    def source(*a, **k):
+        both.wait(10)  # passes only when the two sources run at the same time
+        return [], None
+    with patched(V, _port=lambda p: 1), patched(A, _FNS={**A._FNS, "wego": source, "agoda": source}):
+        for order in ("agoda,wego", "wego,agoda"):
+            r = A.search("Lisbon", "P", IN, OUT, near=(38.71, -9.14), sources=order, currency="USD")["sources"]
+            assert list(r) == order.split(",") and all(v["ok"] for v in r.values()), r
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

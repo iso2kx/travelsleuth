@@ -152,8 +152,10 @@ def best_hotels(city, ci, co, *, adults=None, children=None, children_ages=None,
         futs = {s: ex.submit(timed, jobs[s]) for s in sources}
         for s, f in futs.items():
             try:
-                results[s], secs = f.result(timeout=240)
+                results[s], secs = f.result()
                 status[s] = {"ok": True, "rows": len(results[s]), "secs": secs}
+                if any(r.get("partial") for r in results[s]):
+                    status[s]["note"] = "partial: stopped before the search finished, cheaper hotels may be missing"
             except Exception as e:
                 status[s] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
     rows = merge(results, city)
@@ -315,7 +317,7 @@ def _main(argv):
     print(f"{r['city']} {r['checkin']} -> {r['checkout']} ({n} night{'s' if n > 1 else ''}, {party}, "
           f"{r['rooms']} room{'s' if r['rooms'] > 1 else ''}; {cur} for the whole stay, sorted by {a.sort})")
     for s, v in r["sources"].items():
-        print(f"  {s:10} " + (f"ok   {v['rows']} hotels  {v['secs']}s" if v["ok"] else f"FAIL {v['error'][:110]}"))
+        print(f"  {s:10} " + (f"ok   {v['rows']} hotels  {v['secs']}s  {v.get('note', '')}".rstrip() if v["ok"] else f"FAIL {v['error'][:110]}"))
     if not r["rows"] and failed:
         print(("Every source" if len(failed) == len(r["sources"]) else ", ".join(failed)) + " failed: this does "
               "NOT mean that there are no hotels. Run it again later."); return code

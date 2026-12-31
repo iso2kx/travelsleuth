@@ -133,7 +133,8 @@ def _source_wego(city, keyword, ci, co, poi, *, currency, adults, children, chil
                              radius_km=max(10.0, km), pages=1)
     except Exception as e:
         return [], f"{type(e).__name__}: {e}"
-    return _near("wego", rows, poi["lat"], poi["lon"], km), None
+    err = "partial: stopped before the search finished, hotels may be missing" if any(r.get("partial") for r in rows) else None
+    return _near("wego", rows, poi["lat"], poi["lon"], km), err
 
 
 def _source_agoda(city, keyword, ci, co, poi, *, currency, adults, children, children_ages, rooms, km, limit, port, pages):
@@ -223,14 +224,22 @@ def search(city, keyword, ci, co, *, near=None, sources=None, km=2.0, top=10, po
     poi = resolve_place(city, keyword, near=near, port=port, currency=currency, tripcom="tripcom" in srcs)
     if any(s in _BROWSER_SOURCES for s in srcs) and port is None:
         port = HV._port(None)
+
+    def one(src):
+        try:
+            return _run_source(src, city, keyword, ci, co, poi, currency=currency, adults=adults,
+                               children=children, children_ages=children_ages, rooms=rooms, km=km,
+                               limit=limit, port=port, pages=pages)
+        except Exception as e:
+            return [], f"{type(e).__name__}: {e}"
+    with ThreadPoolExecutor(max_workers=1) as ex:  # Wego needs about a minute and no browser: it goes beside the others
+        wego = ex.submit(one, "wego") if "wego" in srcs else None
+        answers = {src: one(src) for src in srcs if src != "wego"}
+        if wego:
+            answers["wego"] = wego.result()
     results = {}
     for src in srcs:
-        try:
-            rows, err = _run_source(src, city, keyword, ci, co, poi, currency=currency, adults=adults,
-                                    children=children, children_ages=children_ages, rooms=rooms, km=km,
-                                    limit=limit, port=port, pages=pages)
-        except Exception as e:
-            rows, err = [], f"{type(e).__name__}: {e}"
+        rows, err = answers[src]
         results[src] = {"ok": err is None, "error": err, "count": len(rows), "rows": rows[:top]}
     return {"city": city, "keyword": keyword, "checkin": ci, "checkout": co, "km": km,
             "currency": currency, "poi": poi, "sources": results,
