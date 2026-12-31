@@ -2066,7 +2066,17 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     # and the caller did not ask to keep the tab. A single merchant keeps the old reused-tab path.
     par = len(merchants) > 1 and not keep_tab
 
+    reused = set()
+
+    def _site_key(m):
+        return ("hotel_verify_site", _RESULT_SCHEMA, m, city, checkin, checkout, currency, adults, rooms, children,
+                children_ages, nflt, private_only, min_score, max_km)
+
     def _run(m):
+        kept = cache_get(_site_key(m), ttl=min(cache_ttl, 900)) if par else None
+        if kept:  # this site answered a few minutes ago, when another one failed
+            reused.add(m)
+            return tuple(kept)
         return _scrape_merchant(m, city, checkin, checkout, currency, adults,
                                 rooms, children, nflt, nights, port, keep_tab,
                                 private_only=private_only, min_score=min_score,
@@ -2177,6 +2187,9 @@ def verify(city, checkin, checkout, currency=None, private_only=False, port=None
     if not errors and not thin and not no_place and min(counts or [0]) > 0:
         cache_set(key, result)
     else:
+        for m, (site_rows, err, url) in outs.items():  # keep the good sites, so that a new run asks only the others
+            if par and m not in reused and not err and len(site_rows) >= max(2, max(counts) // 5):
+                cache_set(_site_key(m), [site_rows, err, url])
         result["not_cached"] = ("merchant error" if errors else "the landmark was not found" if no_place
                                 else "a merchant returned no/very few rows")
     return result

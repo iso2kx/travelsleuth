@@ -2609,6 +2609,42 @@ def test_lost_answer_does_not_end_a_running_wego_search():
         assert "unreachable" in str(raises(McpError, run, fn, lost, trip))  # a new search is not started twice
 
 
+def test_verify_asks_only_the_failed_site_again():
+    import hotel_verify as V
+    asked, down = [], ["agoda"]
+
+    def scrape(m, *a, **k):
+        asked.append(m)
+        if m in down:
+            return [], "blocked", ""
+        return V._normalise([{"name": f"{m} {i}", "price": str(100 + i)} for i in range(3)], m, "Lisbon", 3, "EUR"), None, "u"
+
+    class Resp:
+        def read(self):
+            return b'{"Browser": "Chrome"}'
+
+    def run(**k):
+        del asked[:]
+        with patched(V, _scrape_merchant=scrape, _port=lambda p: 1), patched(V.urllib.request, urlopen=lambda *a, **kw: Resp()):
+            r = V.verify("Lisbon", IN, OUT, "EUR", adults=2, merchants=("booking", "agoda"), **k)
+        return sorted(asked), r
+    with tempfile.TemporaryDirectory() as tmp, patched(_common, CACHE_DIR=tmp):
+        first, a = run()
+        assert first == ["agoda", "booking"] and a["count"] == 3 and "agoda" in a["merchant_errors"], a
+        assert run(cache_ttl=0)[0] == ["agoda", "booking"]  # asked for live prices
+        assert run(max_km=5)[0] == ["agoda", "booking"]  # another search
+        del down[:]
+        again, b = run()
+        assert again == ["agoda"] and b["count"] == 6 and "merchant_errors" not in b, (again, b)
+        assert run()[0] == []  # complete now: the whole answer is kept
+    down.append("agoda")
+    with tempfile.TemporaryDirectory() as tmp, patched(_common, CACHE_DIR=tmp):
+        real = time.time
+        for later, want in ((0, ["agoda", "booking"]), (600, ["agoda"]), (1200, ["agoda", "booking"])):
+            with patched(_common.time, time=lambda: real() + later):  # reuse does not renew the 15 minutes
+                assert run()[0] == want, later
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
