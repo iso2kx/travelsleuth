@@ -60,8 +60,23 @@ class NoBrowser(ProviderError):
         super().__init__("browser", message, retryable=retryable)
 
 
+def _listens(base):
+    """False when nothing listens on that port of this computer. Windows can need 2 s to refuse a connection to a
+    closed port; an open one answers at once. Any other address gives True: port_of() explains what is wrong with it."""
+    try:
+        u = urllib.parse.urlsplit(base)
+        if u.hostname not in ("127.0.0.1", "localhost", "::1") or not u.port:
+            return True
+        socket.create_connection((u.hostname, u.port), timeout=0.3).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _version(base, timeout=3):
     """GET <base>/json/version; returns the dict or None."""
+    if not _listens(base):
+        return None
     try:
         with urllib.request.urlopen(base.rstrip("/") + "/json/version", timeout=timeout) as r:
             d = json.load(r)
@@ -347,8 +362,9 @@ def _launch(exe):
     proc = subprocess.Popen(args, **kw)
     _hide_icon(getattr(proc, "pid", None), wait=3)
     base = f"http://127.0.0.1:{port}"
-    for _ in range(20):
-        time.sleep(0.5)
+    end = time.time() + 45  # a busy computer can need this long for a first start
+    while time.time() < end:
+        time.sleep(0.1)
         if _version(base):
             try:
                 with open(saved, "w") as f:
@@ -555,7 +571,7 @@ def _shut(base, how):
     time.sleep(1)  # let it release the profile: a start in this moment would be handed to the closing browser
 
 
-_closing = set()
+_closing = {}  # address -> how it was started
 
 
 def _close_later(base, how):
@@ -563,8 +579,15 @@ def _close_later(base, how):
     _join(base)
     _end_with_us(base)
     if base not in _closing:
-        _closing.add(base)
-        atexit.register(_leave, base, how)
+        _closing[base] = how
+        atexit.register(close_now)
+
+
+def close_now():
+    """Leave the tool's own browser: at the end of the script, or before when it needs no more pages. A later
+    port() call starts or joins one again."""
+    while _closing:
+        _leave(*_closing.popitem())
 
 
 def _find_and_join(**kw):

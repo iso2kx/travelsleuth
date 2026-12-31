@@ -191,6 +191,27 @@ def test_hidden_agency_fares_and_page_note():
         assert note == want, note  # the browser has the full list
 
 
+def test_browser_closes_when_google_is_done():
+    import threading
+    import browser
+    closed, real = threading.Event(), browser.close_now
+    browser.close_now = closed.set
+    try:
+        fake_sources([row(["BA112"], 290.0)], [], [])
+        bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD")
+        assert not closed.wait(0.3)  # another search can follow
+        bf._wego = lambda *a: [] if closed.wait(5) else 1 / 0  # Wego still works while the browser closes
+        r = bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", wego=True, last_search=True)
+        assert r["sources"]["wego"]["ok"], r["sources"]["wego"]
+        go, slow = threading.Event(), threading.Event()
+        browser.close_now = lambda: (go.wait(5), slow.set())
+        bf.best_fares("JFK", "LHR", "2027-03-10", currency="USD", wego=False, last_search=True)
+        assert not slow.is_set()  # the answer did not wait for the browser
+        go.set()
+    finally:
+        browser.close_now = real
+
+
 def test_flight_key():
     assert flight_key("TR 0608") == "TR608" and flight_key("tr608") == "TR608" and flight_key("5J818") == "5J818"
 
@@ -257,7 +278,7 @@ def test_return_flex_kiwi_nights():
 def main():
     for t in (test_kiwi_and_return_pointer, test_merge, test_filters, test_round_trip_keys, test_sellers, test_google_fault_still_answers,
               test_hidden_agency_fares_and_page_note,
-              test_flight_key, test_watch_rules, test_airline_names, test_return_flex_kiwi_nights):
+              test_browser_closes_when_google_is_done, test_flight_key, test_watch_rules, test_airline_names, test_return_flex_kiwi_nights):
         t()
         print("ok", t.__name__)
     print("ALL TESTS PASSED")

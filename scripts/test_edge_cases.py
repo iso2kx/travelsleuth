@@ -1942,6 +1942,44 @@ def test_browser_stays_open_until_its_last_user_ends():
         B._leave("http://127.0.0.1:6", "agent-browser")
 
 
+def test_closed_port_is_seen_without_a_request():
+    import socket
+    import browser as B
+    asked = []
+
+    def urlopen(url, **k):
+        asked.append(url)
+        raise OSError("no answer")
+    with patched(B.urllib.request, urlopen=urlopen), socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        for url in (f"http://127.0.0.1:{port}", f"http://localhost:{port}", "http://other-pc:9222", "http://localhost"):
+            B._version(url)  # not only this computer: port_of() then says what is wrong with the address
+            assert asked and asked.pop().startswith(url), url
+        s.close()
+        assert B._version(f"http://127.0.0.1:{port}") is None and asked == []
+
+
+def test_close_now_leaves_every_browser_once():
+    import browser as B
+    left = []
+
+    def leave(base, how):
+        left.append(base)
+        if len(left) == 1:
+            raise OSError("this one did not close")
+    with patched(B, _closing={}, _join=lambda b: None, _end_with_us=lambda b: None, _leave=leave), \
+            patched(B.atexit, register=lambda f, *a: None):
+        for base in ("a", "b", "a"):
+            B._close_later(base, "agent-browser")
+        raises(OSError, B.close_now)
+        B.close_now()  # the end of the script: the other one still closes
+        B.close_now()
+        assert sorted(left) == ["a", "b"], left
+        B._close_later("a", "agent-browser")  # used again after it was closed
+        B.close_now()
+        assert left.count("a") == 2, left
+
+
 def test_browser_that_does_not_answer_fails_fast():
     import browser as B
     import gf_browser as GB

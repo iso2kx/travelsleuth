@@ -32,6 +32,7 @@ Library:
 import json
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -104,8 +105,10 @@ def _depart_hour(value):
 def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=None, children=None,
                cabin=None, wego=None, skiplagged=None, bags=None, cache_ttl=3600, max_hours=None,
                max_stops=None, no_self_transfer=None, direct_only=None, airlines=None,
-               depart_after=None, depart_before=None, sort="price", ground=False, kiwi=None, wego_budget=None):
-    """Any argument left as None takes the user's setting (settings.py)."""
+               depart_after=None, depart_before=None, sort="price", ground=False, kiwi=None, wego_budget=None,
+               last_search=False):
+    """Any argument left as None takes the user's setting (settings.py). last_search: no other Google search
+    follows in this run, so its browser closes while the other sources still work."""
     st = S.load()
     currency = S.cur(currency)
     adults = st["adults"] if adults is None else adults
@@ -142,6 +145,9 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
             t0 = time.time()
             return fn(*args, **kw), round(time.time() - t0, 1)
         futs = {name: (ex.submit(_timed, f, dep, arr, date, ret, o), None) for name, f in jobs.items()}
+        if last_search:  # in its own thread: the answer does not wait for the browser to close
+            futs["google"][0].add_done_callback(lambda _: "browser" in sys.modules and threading.Thread(
+                target=sys.modules["browser"].close_now).start())
         kfut = None
         if bags:
             from kiwi import bag_fees
@@ -355,7 +361,7 @@ def _main(argv):
                    max_stops=a.max_stops, no_self_transfer=a.no_self_transfer,
                    direct_only=False if a.agencies else a.direct_only,
                    airlines=a.airlines, depart_after=a.depart_after, depart_before=a.depart_before, sort=a.sort,
-                   ground=a.ground, kiwi=False if a.no_kiwi else None, wego_budget=a.wego_budget)
+                   ground=a.ground, kiwi=False if a.no_kiwi else None, wego_budget=a.wego_budget, last_search=True)
     failed = [n for n, s in r["sources"].items() if not s["ok"] and n != "kiwi_bags"]
     code = 0 if r["rows"] else 2 if failed else 1  # 2: nothing found, but the search was not complete
     if a.json:
