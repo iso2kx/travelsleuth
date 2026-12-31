@@ -82,7 +82,8 @@ def resolve_poi(keyword, city=None):
     hits = []
     try:
         cdp("Page.enable", {})
-        cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/?locale={hv._locale()}&curr={CUR}"}); time.sleep(7)
+        cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/?locale={hv._locale()}&curr={CUR}"})
+        hv._wait_origin_ready(cdp, "trip.com", 7)
         for q in queries:
             body = {"queryInfo": {"keyword": q, "actionType": "destination"},
                     "head": {"platform": "PC", "cver": "0", "bu": "IBU", "group": "trip", "locale": "en-XX", "currency": "USD", "isSSR": False}}
@@ -290,14 +291,20 @@ def inspect(hid, ci, co, photos):
     try:
         cdp("Page.enable", {})
         cdp("Page.navigate", {"url": f"https://www.trip.com/hotels/detail/?hotelId={hid}&checkIn={ci}&checkOut={co}&adult=1&crn=1&curr={CUR}&locale={hv._locale()}"})
-        time.sleep(9)
+        hv._wait_for(lambda: "Choose your room" in (_ev(cdp, "document.body.innerText") or "") or hv._blocked(cdp), 9)
         for y in range(0, 12000, 1500):
             _ev(cdp, f"window.scrollTo(0,{y})"); time.sleep(0.8)
         time.sleep(2)
-        text = clean(_ev(cdp, "document.body.innerText") or "")
         blocked = hv._blocked(cdp)
         if blocked:
             raise RuntimeError(blocked)
+
+        def read():
+            nonlocal text
+            text = clean(_ev(cdp, "document.body.innerText") or "")
+            return parse_page(text)["rooms"]
+        text = ""
+        hv._wait_for(read, 7)  # the rooms can come late; a hotel that is full never lists any
         title = (_ev(cdp, "document.title") or "").split(" - ")[0]
         d = parse_page(text)
         d["grid"] = photo_grid(hid, _album_bases(cdp)) if photos else None

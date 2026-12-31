@@ -2645,6 +2645,24 @@ def test_verify_asks_only_the_failed_site_again():
                 assert run()[0] == want, later
 
 
+def test_tripcom_hotel_page_waits_for_the_rooms_not_for_the_clock():
+    import tripcom_value as T
+    now = [0.0]
+
+    class Clock:
+        time = staticmethod(lambda: now[0])
+        sleep = staticmethod(lambda s: now.__setitem__(0, now[0] + s))
+    room = "Choose your room\nDeluxe Double Room\nTotal price: USD 105\nReserve\nGuest Reviews\n"
+    took = {}
+    for late in (1, 20, 999):
+        now[0] = 0.0
+        page = lambda cdp, js: ((room if now[0] >= late else "Loading") if "innerText" in js else "x")  # noqa: E731
+        with patched(T, _tab=lambda: ({"id": 1}, lambda *a: {}), _close=lambda t: None, _ev=page, PORT=1, CUR="USD", time=Clock), \
+                patched(T.hv, time=Clock, _blocked=lambda cdp: None):
+            took[late] = (len(T.inspect("1", IN, OUT, False)["rooms"]), now[0])
+    assert took[1][0] == 1 and took[1][1] < 11 and took[20][0] == 1 and took[999][0] == 0 and took[999][1] < 26, took
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
