@@ -430,8 +430,11 @@ def _wrb_error_code(body):
 
 def install_fli_error_detection():
     """Wrap fli's wire parser so the HTTP-200 error envelope raises instead of
-    silently decoding to None. Idempotent; safe if fli isn't importable."""
+    silently decoding to None. Idempotent; safe if fli isn't importable.
+    Also turns off fli's own 3 tries of 60 s for each request: fares() decides what is asked again, and an
+    HTTP 429 is not."""
     check_fli_version()
+    os.environ.setdefault("FLI_TIMEOUT", "30")
     try:
         from fli.search import flights as _f
     except Exception:
@@ -447,6 +450,13 @@ def install_fli_error_detection():
         return _orig(body)
 
     _f.parse_first_wrb_payload = _wrapped
+    try:
+        from fli.search import client as _c
+        from tenacity import stop_after_attempt
+        _c.Client.post.retry.stop = stop_after_attempt(1)
+        _c.REQUEST_TIMEOUT = min(_c.REQUEST_TIMEOUT, float(os.environ["FLI_TIMEOUT"]))
+    except (ImportError, AttributeError, ValueError):
+        pass  # another fli version: its own retries stay
     _f._ftp_error_detection = True
     return True
 
@@ -564,6 +574,17 @@ def cache_set(key, val):
                 os.remove(tmp)
         except OSError:
             pass
+
+
+def pause(source, seconds=None):
+    """A source that must not be asked for a while, kept on disk so that later runs keep to it too.
+    With `seconds`: start the pause. Returns the seconds left; 0 = the source may be asked."""
+    key = ("pause", source)
+    if seconds is not None:
+        cache_set(key, [time.time(), seconds])
+        return seconds
+    at = cache_get(key, ttl=86400)
+    return max(0, at[0] + at[1] - time.time()) if at else 0
 
 
 def cache_clear():

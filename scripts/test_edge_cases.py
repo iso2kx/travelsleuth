@@ -2509,6 +2509,75 @@ def test_area_search_asks_wego_beside_the_others():
             assert list(r) == order.split(",") and all(v["ok"] for v in r.values()), r
 
 
+def test_google_is_not_asked_again_after_it_said_stop():
+    import flight_prices as F
+    import gf_page as GP
+    asked = []
+
+    class Refuses:
+        def search(self, *a, **k):
+            asked.append("rpc")
+            e = RuntimeError("HTTP 429")
+            e.status_code = 429
+            raise e
+    left = "import gf_page, flight_prices, _common, sys; _common.CACHE_DIR = sys.argv[1]; print(_common.pause('google_flights'))"
+    with tempfile.TemporaryDirectory() as tmp, patched(_common, CACHE_DIR=tmp), patched(GP, _refused_until=[0.0]), \
+            patched(F, SearchFlights=Refuses, backoff=lambda *x: 0, throttle=lambda *x: None, _RPC_FAULT_AT=[0.0]):
+        raises(_common.SearchUnavailable, F.fares, "JFK", "LAS", IN, currency="USD", use_page=False, cache_ttl=0)
+        assert asked == ["rpc"], asked
+        assert GP._refused_until[0] > time.time() + 500
+        raises(GP.Refused, GP._fetch, "u")
+        p = subprocess.run([sys.executable, "-c", left, tmp], cwd=HERE, capture_output=True, text=True)
+        assert float(p.stdout) > 500, p  # a later run knows it too
+        with patched(_common, time=type("T", (), {"time": staticmethod(lambda: time.time() + 700)})):
+            assert _common.pause("google_flights") == 0
+
+
+def test_google_down_is_asked_once_not_again_in_the_fallback():
+    import best_fares as B
+    import flight_prices as F
+    asked = []
+
+    def down(*a, **k):
+        asked.append("google")
+        raise _common.SearchBackendError(13, 94)
+    with patched(F, fares=down), patched(B, _google=down, _kiwi=lambda *a: [], _skiplagged=lambda *a: [], _wego=lambda *a: []):
+        code, text, _ = run_main(F._main, ["JFK", "LAS", IN, "--currency", "USD"])
+    assert code == 2 and "Falling back" in text and asked == ["google"], (text, asked)
+
+
+def test_fli_does_not_repeat_a_request_itself():
+    from fli.search import client as C
+    _common.install_fli_error_detection()
+    tries = []
+
+    class Session:
+        def post(self, *a, **k):
+            tries.append(k["timeout"])
+            raise OSError("no answer")
+    c = C.Client()
+    with patched(c, _session=lambda: Session()):
+        raises(C.SearchClientError, c.post, "https://x.test")
+    assert len(tries) == 1 and tries[0] <= 30, tries
+
+
+def test_browser_that_hands_over_and_ends_is_named_early():
+    import browser as B
+    now = [1000.0]
+
+    class Clock:
+        time = staticmethod(lambda: now[0])
+        sleep = staticmethod(lambda s: now.__setitem__(0, now[0] + s))
+    for code, waits, says in ((0, 16, "already uses the tool's profile"), (None, 46, "did not answer")):
+        proc = type("P", (), {"pid": 1, "poll": lambda self: code, "terminate": lambda self: None})
+        with tempfile.TemporaryDirectory() as tmp, patched(B, time=Clock, _profile=lambda: tmp, _version=lambda *a, **k: None,
+                                                          _hide_icon=lambda *a, **k: None), \
+                patched(B.subprocess, Popen=lambda *a, **k: proc()), patched(B.sys, platform="win32"):
+            t0 = now[0]
+            base, why = B._launch("chrome")
+        assert base is None and says in why and waits - 2 < now[0] - t0 <= waits, (why, now[0] - t0)
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

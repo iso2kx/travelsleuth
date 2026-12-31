@@ -148,7 +148,7 @@ def _load(url, timeout):
         hv._wait_for(ready, timeout, 0.4)
         href, title, n, still_open, _, _ = state()
         if "/sorry/" in href:
-            gp._refused_until[0] = time.time() + gp._REFUSED_WAIT_S
+            gp.stop_asking()
             raise gp.Refused("Google refused the request in the browser; wait before you search again")
         if "//consent." in href:
             raise gp.PageError("Google shows its cookie consent page in the browser: answer it once, then search again")

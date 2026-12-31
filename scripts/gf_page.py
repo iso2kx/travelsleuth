@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from settings import cur as _cur  # noqa: E402
-from _common import (GOOGLE_NO_CONSENT, fix_path, cache_get, cache_set, normalize_currency, throttle, airports,  # noqa: E402
+from _common import (GOOGLE_NO_CONSENT, fix_path, cache_get, cache_set, normalize_currency, pause, throttle, airports,  # noqa: E402
                      check_dates, run_cli, _BASE_GAP_S)
 fix_path()
 from provider_api import ProviderError  # noqa: E402
@@ -200,8 +200,14 @@ def page_url(dep, arr, date, ret=None, *, currency=None, **kw):
 _BOT_CHECK = "Verifying your request"
 _session = [None]
 _session_lock = threading.Lock()
-_refused_until = [0.0]
+_refused_until = [time.time() + pause("google_flights")]  # also a refusal that an earlier run got
 _REFUSED_WAIT_S = 600
+
+
+def stop_asking():
+    """Google refused a request: this run and later runs do not ask again for 10 minutes."""
+    _refused_until[0] = time.time() + _REFUSED_WAIT_S
+    pause("google_flights", _REFUSED_WAIT_S)
 
 
 def _http():
@@ -224,7 +230,7 @@ def _fetch(url):
     s = _http()
     r = s.get(url, timeout=30)
     if r.status_code in (403, 429) or "/sorry/" in str(r.url):
-        _refused_until[0] = time.time() + _REFUSED_WAIT_S
+        stop_asking()
         raise Refused(f"Google refused the request (HTTP {r.status_code}); wait before you search again")
     if r.status_code != 200:
         raise PageError(f"HTTP {r.status_code}")

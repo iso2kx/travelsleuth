@@ -363,6 +363,7 @@ def _launch(exe):
     _hide_icon(getattr(proc, "pid", None), wait=3)
     base = f"http://127.0.0.1:{port}"
     end = time.time() + 45  # a busy computer can need this long for a first start
+    ended = False
     while time.time() < end:
         time.sleep(0.1)
         if _version(base):
@@ -372,6 +373,12 @@ def _launch(exe):
             except OSError:
                 pass  # this run still works; only the next one cannot reuse the browser
             return base, None
+        if not ended and proc.poll() is not None:  # handed over to a browser that has this profile, or crashed
+            ended = True
+            end = min(end, time.time() + 15)  # an administrator's Chrome starts itself again: give that one time
+    if ended:
+        return None, ("the browser ended at once. Probably a browser without a debugging port already uses the "
+                      f"tool's profile ({prof}): close it, then run again")
     proc.terminate()  # left running, it would keep the profile busy and block the next start too
     return None, "started the browser but it did not answer on its debugging port"
 

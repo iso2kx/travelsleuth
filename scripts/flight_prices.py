@@ -34,7 +34,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (fix_path, cache_get, cache_set, normalize_currency, throttle, backoff,  # noqa: E402
-                     pace_fault, pace_ok, SearchBackendError, SearchUnavailable,
+                     pace_fault, pace_ok, pause, SearchBackendError, SearchUnavailable,
                      install_fli_error_detection, airline_name,
                      InputError, PY, airports, check_dates, check_party, require, run_cli)
 
@@ -225,7 +225,7 @@ def _flight_url(row, currency, ret_row=None, adults=1, children=0, cabin="econom
 
 def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
           cabin="economy", adults=1, children=0, stops=None, sort="cheapest",
-          retries=4, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False,
+          retries=2, cache_ttl=3600, use_page=True, filters=None, page_cheapest_only=False, rpc_first=False,
           quick=False):
     """Cheapest-first list of itinerary dicts.
 
@@ -304,12 +304,17 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
             # Google faulted behind HTTP 200. This is NOT an empty route.
             backend_err = e
             _RPC_FAULT_AT[0] = time.time()
+            pause("google_old_endpoint", _TRIP_S)
             pace_fault()
             if not e.retryable:
                 break  # request error: retrying will fail identically
         except Exception as e:  # HTTP failure, no network, or an answer fli cannot parse
             backend_err = SearchUnavailable(e)
             pace_fault()
+            if getattr(e, "status_code", None) in (403, 429):  # Google said stop
+                from gf_page import stop_asking
+                stop_asking()
+                break
         if attempt < retries - 1:
             backoff(attempt)  # jittered exponential so concurrent workers desync
     if not res:
@@ -380,8 +385,8 @@ def fares(dep, arr, date, *, ret=None, currency=None, max_hours=None,
 
 
 _STOP_CAP = {"nonstop": 0, "1": 1, "2": 2}
-_RPC_FAULT_AT = [0.0]
 _TRIP_S = 600  # observed incidents last ~30 min; re-probe the RPC every 10 min
+_RPC_FAULT_AT = [time.time() + pause("google_old_endpoint") - _TRIP_S]  # also a fault that an earlier run got
 
 
 def _rpc_tripped():
@@ -607,7 +612,7 @@ def _fallback_print(a, cur):
     try:
         from best_fares import best_fares
         from sellers import badge
-        r = best_fares(a.dep, a.arr, a.date, a.ret, currency=cur, wego=True, max_hours=a.max_hours,
+        r = best_fares(a.dep, a.arr, a.date, a.ret, currency=cur, google=False, wego=True, max_hours=a.max_hours,
                        adults=a.adults, children=a.children, cabin=a.cabin,
                        max_stops=0 if a.nonstop else None)
     except Exception as e:

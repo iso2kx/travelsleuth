@@ -106,7 +106,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                cabin=None, wego=None, skiplagged=None, bags=None, cache_ttl=3600, max_hours=None,
                max_stops=None, no_self_transfer=None, direct_only=None, airlines=None,
                depart_after=None, depart_before=None, sort="price", ground=False, kiwi=None, wego_budget=None,
-               last_search=False):
+               last_search=False, google=True):
     """Any argument left as None takes the user's setting (settings.py). last_search: no other Google search
     follows in this run, so its browser closes while the other sources still work."""
     st = S.load()
@@ -130,7 +130,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
              depart_after=depart_after, depart_before=depart_before, ground=ground, wego_budget=wego_budget or None)
     o["bags"] = bags
     pax = adults + children
-    jobs = {"google": _google}
+    jobs = {"google": _google} if google else {}
     if kiwi is None:
         kiwi = S.source_on("kiwi")
     if kiwi and not direct_only:  # Kiwi.com and Skiplagged sell as agencies: only with --agencies
@@ -145,7 +145,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
             t0 = time.time()
             return fn(*args, **kw), round(time.time() - t0, 1)
         futs = {name: (ex.submit(_timed, f, dep, arr, date, ret, o), None) for name, f in jobs.items()}
-        if last_search:  # in its own thread: the answer does not wait for the browser to close
+        if last_search and google:  # in its own thread: the answer does not wait for the browser to close
             futs["google"][0].add_done_callback(lambda _: "browser" in sys.modules and threading.Thread(
                 target=sys.modules["browser"].close_now).start())
         kfut = None
@@ -155,7 +155,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
                              children=children, cabin=cabin)
         for name, (fut, t0) in futs.items():
             try:
-                results[name], secs = fut.result(timeout=240)
+                results[name], secs = fut.result()
                 note = "ok"
                 if name == "google" and any(r.get("page") for r in results[name]):
                     first = results[name][0]
@@ -184,7 +184,7 @@ def best_fares(dep, arr, date, ret=None, *, currency=None, site=None, adults=Non
         fees = {}
         if kfut is not None:
             try:
-                fees, secs = kfut.result(timeout=240)
+                fees, secs = kfut.result()
                 status["kiwi_bags"] = {"ok": True, "flights": len(fees), "secs": secs, "note": "bag fees"}
             except Exception as e:
                 status["kiwi_bags"] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
